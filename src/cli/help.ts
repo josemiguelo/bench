@@ -16,6 +16,12 @@ export const GLOBAL_FLAGS = {
   json: { type: "boolean", summary: "Print one JSON object to stdout" },
 } as const satisfies DocumentedFlags;
 
+/** A positional argument. */
+export interface ArgumentSpec {
+  readonly name: string;
+  readonly required: boolean;
+}
+
 export interface CommandGroup {
   readonly name: string;
   readonly summary: string;
@@ -118,12 +124,22 @@ export function groupHelp(group: CommandGroup): string {
   ].join("\n");
 }
 
+/** The command line for a command, such as `bench wt show <repo> <name> [flags]`. */
+export function commandUsage(path: string, args: readonly ArgumentSpec[]): string {
+  const names = args.map(({ name, required }) => (required ? `<${name}>` : `[<${name}>]`));
+  return ["bench", path, ...names, "[flags]"].join(" ");
+}
+
 /** Help for one command, including the flags only it accepts. */
-export function commandHelp(group: CommandGroup, name: string, flags: DocumentedFlags): string {
+export function commandHelp(
+  group: CommandGroup,
+  name: string,
+  { flags, args }: { flags: DocumentedFlags; args: readonly ArgumentSpec[] },
+): string {
   return [
     `bench ${group.name} ${name} - ${group.commands[name] ?? ""}`,
     "",
-    `Usage: bench ${group.name} ${name} [flags]`,
+    `Usage: ${commandUsage(`${group.name} ${name}`, args)}`,
     "",
     "Flags:",
     formatRows([...flagRows(flags), ...flagRows(GLOBAL_FLAGS)]),

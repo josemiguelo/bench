@@ -1,184 +1,213 @@
-import { readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { BenchError, type ConfigIssue } from "../core/errors.ts";
-import { describeReadError, listDropIns, readDirectory } from "./paths.ts";
+import { describeReadError, readOptionalFile } from "../core/files.ts";
+import { mergeLayers, type Origins, type ProtectedRefs, unionProtectedRefs } from "./layers.ts";
+import { fieldPath, type Table, TableReader } from "./reader.ts";
 import {
-  type HomeConfig,
-  type LayoutConfig,
-  type Parsed,
-  type ParseInput,
-  parseHome,
-  parseLayout,
-  parseRepo,
-  type RepoConfig,
-  type Table,
+  type BenchFile,
+  type FileContext,
+  type GlobalFile,
+  type HomePointer,
+  type MemberConfig,
+  type NamedLayout,
+  parseBenchFile,
+  parseGlobalFile,
+  type RepoSettings,
 } from "./schema.ts";
 
-export interface BenchConfig {
+/** Global config files, in merge order: later ones win. */
+const GLOBAL_FILES = ["config.toml", "config.local.toml"];
+
+const SCALARS = ["worktree_dir", "default_layout", "default_agent", "review_command"] as const;
+
+/** A [repos.<name>] entry, with both files merged. */
+export interface NamedRepo extends Omit<RepoSettings, "protected_refs">, ProtectedRefs {
+  name: string;
+  /** Canonical. */
+  path: string;
+  /** The file behind `path` and each setting, except protected refs. */
+  origins: Origins & { path: string };
+}
+
+/** config.toml with config.local.toml merged on top. */
+export interface GlobalConfig {
   /** Absolute path of the config directory. */
   config_dir: string;
-  exists: boolean;
-  repos: RepoConfig[];
-  homes: HomeConfig[];
-  layouts: LayoutConfig[];
+  /** The files that exist, in merge order. */
+  files: string[];
+  worktree_dir: string;
+  default_layout?: string;
+  default_agent?: string;
+  review_command?: string[];
+  trusted_roots: string[];
+  homes: HomePointer[];
+  /** Extra members by home id. */
+  home_extensions: Record<string, MemberConfig[]>;
+  layouts: NamedLayout[];
+  repos: NamedRepo[];
+  /** The file behind each single setting. Settings left at their default are absent. */
+  origins: Partial<Record<(typeof SCALARS)[number], string>>;
 }
 
-interface LoadedFile<T> extends Parsed<T> {
-  source: string;
+export interface Checked<T> {
+  value: T;
+  issues: ConfigIssue[];
 }
 
-interface LoadedKind<T> {
-  files: LoadedFile<T>[];
-  /** Declared id to the first file that declares it. */
-  declared: Map<string, string>;
-}
-
-/**
- * Loads and checks every drop-in file. Throws one CONFIG_ERROR that lists all issues. A missing
- * config directory is an empty config.
- */
-export function loadConfig(configDir: string, home: string | undefined): BenchConfig {
+/** Reads and merges the global files. Returns whatever is valid, plus every issue. */
+export function readGlobalConfig(configDir: string, home: string | undefined): Checked<GlobalConfig> {
   const issues: ConfigIssue[] = [];
-
-  let exists = false;
-  try {
-    exists = readDirectory(configDir) !== undefined;
-  } catch (error) {
-    issues.push({ file: configDir, message: describeReadError(error) });
-  }
-
-  const load = <T>(dir: string, idField: string, parse: (input: ParseInput) => Parsed<T>): LoadedKind<T> =>
-    exists ? loadKind(join(configDir, dir), idField, parse, home, issues) : { files: [], declared: new Map() };
-  const repos = load("repos.d", "id", parseRepo);
-  const homes = load("homes.d", "id", parseHome);
-  const layouts = load("layouts", "name", parseLayout);
-
-  for (const { source, references } of [...repos.files, ...homes.files]) {
-    for (const { kind, id, field } of references) {
-      const [declared, noun, dir] =
-        kind === "layout" ? [layouts.declared, "layout", "layouts"] : [repos.declared, "repo", "repos.d"];
-      if (!declared.has(id)) {
-        issues.push({ file: source, field, message: `names the ${noun} '${id}', which no file in ${dir} declares` });
-      }
-    }
-  }
-  issues.push(...findCycles(repos));
-
-  if (issues.length > 0) {
-    // Keep each file's issues together. The sort is stable, so they stay in reading order.
-    issues.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
-    const count = issues.length === 1 ? "a problem" : `${issues.length} problems`;
-    throw new BenchError("CONFIG_ERROR", `Your config has ${count}.`, {
-      hint: "Fix the files above, then run 'bench config validate'.",
-      details: { issues },
-    });
-  }
-
-  return {
+  const config: GlobalConfig = {
     config_dir: configDir,
-    exists,
-    repos: valuesOf(repos),
-    homes: valuesOf(homes),
-    layouts: valuesOf(layouts),
+    files: [],
+    worktree_dir: "all_worktrees",
+    trusted_roots: [],
+    homes: [],
+    home_extensions: {},
+    layouts: [],
+    repos: [],
+    origins: {},
   };
-}
 
-function valuesOf<T>(kind: LoadedKind<T>): T[] {
-  return kind.files.flatMap(({ value }) => (value === undefined ? [] : [value]));
-}
+  const homes = new Map<string, HomePointer>();
+  const layouts = new Map<string, NamedLayout>();
+  const members = new Map<string, Map<string, MemberConfig>>();
+  const extensionSources = new Map<string, string>();
+  const repos = new Map<string, { path?: string; pathSource: string; layers: { settings: RepoSettings; source: string }[] }>();
+  /** Broken files. What they declare is unknown, so skip complaints that depend on it. */
+  let unreadable = false;
 
-function loadKind<T>(
-  dir: string,
-  idField: string,
-  parse: (input: ParseInput) => Parsed<T>,
-  home: string | undefined,
-  issues: ConfigIssue[],
-): LoadedKind<T> {
-  const files: LoadedFile<T>[] = [];
-  const declared = new Map<string, string>();
-  const unreadable: { stem: string; source: string }[] = [];
-
-  let sources: string[] = [];
-  try {
-    sources = listDropIns(dir);
-  } catch (error) {
-    issues.push({ file: dir, message: describeReadError(error) });
-  }
-
-  for (const source of sources) {
-    const stem = basename(source, ".toml");
-    const table = readToml(source, issues);
-    if (table === undefined) {
-      unreadable.push({ stem, source });
+  for (const name of GLOBAL_FILES) {
+    const source = join(configDir, name);
+    let text: string | undefined;
+    try {
+      text = readOptionalFile(source);
+    } catch (error) {
+      issues.push({ file: source, message: describeReadError(error) });
+      unreadable = true;
       continue;
     }
-    const report = (field: string, message: string): void => void issues.push({ file: source, field, message });
-    const parsed = parse({ source, stem, table, home, report });
-    files.push({ ...parsed, source });
+    if (text === undefined) continue;
+    config.files.push(source);
 
-    if (parsed.id === undefined) continue;
-    const first = declared.get(parsed.id);
-    if (first === undefined) declared.set(parsed.id, source);
-    else report(idField, `is '${parsed.id}', which ${first} already uses`);
+    const file = parseToml(text, { source, home }, parseGlobalFile, issues);
+    if (file === undefined) {
+      unreadable = true;
+      continue;
+    }
+    mergeScalars(config, file, source);
+    config.trusted_roots = [...new Set([...config.trusted_roots, ...(file.trusted_roots ?? [])])];
+    for (const { name: repo, path, has_path, settings } of file.repos) {
+      const entry = repos.get(repo);
+      if (entry === undefined && !has_path && !unreadable) {
+        issues.push({ file: source, field: fieldPath("repos", repo, "path"), message: "is required" });
+      }
+      const layers = [...(entry?.layers ?? []), { settings, source }];
+      if (path === undefined) repos.set(repo, { pathSource: source, ...entry, layers });
+      else repos.set(repo, { path, pathSource: source, layers });
+    }
+    for (const pointer of file.homes) homes.set(pointer.id, pointer);
+    for (const layout of file.layouts) layouts.set(layout.name, layout);
+    for (const extension of file.home_extensions) {
+      extensionSources.set(extension.home, source);
+      const merged = members.get(extension.home) ?? new Map<string, MemberConfig>();
+      for (const member of extension.members) merged.set(member.id, member);
+      members.set(extension.home, merged);
+    }
   }
 
-  // Assume a broken file declares its default id, so its problem doesn't surface again as
-  // dangling references in other files.
-  for (const { stem, source } of unreadable) if (!declared.has(stem)) declared.set(stem, source);
+  config.homes = [...homes.values()];
+  config.layouts = [...layouts.values()];
+  config.repos = [...repos].flatMap(([name, { path, pathSource, layers }]): NamedRepo[] => {
+    if (path === undefined) return [];
+    const { settings, origins } = mergeLayers(layers);
+    delete origins.protected_refs;
+    const refs = unionProtectedRefs(
+      layers.flatMap((layer) => (layer.settings.protected_refs ?? []).map((ref) => [ref, [layer.source]] as const)),
+    );
+    return [{ name, path, ...settings, ...refs, origins: { path: pathSource, ...origins } }];
+  });
+  config.home_extensions = Object.fromEntries([...members].map(([id, merged]) => [id, [...merged.values()]]));
 
-  return { files, declared };
+  if (!unreadable) {
+    for (const [id, file] of extensionSources) {
+      if (!homes.has(id)) issues.push({ file, field: fieldPath("home_extensions", id), message: "extends a home that [homes] doesn't declare" });
+    }
+    if (config.default_layout !== undefined) {
+      issues.push(...checkLayout(config, config.default_layout, config.origins.default_layout!, "default_layout"));
+    }
+    for (const { name, layout, origins } of config.repos) {
+      issues.push(...checkLayout(config, layout, origins.layout!, fieldPath("repos", name, "layout")));
+    }
+  }
+  config.homes.forEach((pointer, index) => {
+    const twin = config.homes.slice(0, index).find(({ bare_path }) => bare_path === pointer.bare_path);
+    if (twin !== undefined) {
+      issues.push({ file: pointer.source, field: fieldPath("homes", pointer.id), message: `points to the same repo as '${twin.id}'` });
+    }
+  });
+
+  config.repos.forEach(({ name, path, origins }, index) => {
+    const field = fieldPath("repos", name, "path");
+    const twin = config.repos.slice(0, index).find((other) => other.path === path);
+    if (twin !== undefined) {
+      issues.push({ file: origins.path, field, message: `is the same repo as [${fieldPath("repos", twin.name)}] in ${twin.origins.path}` });
+    }
+    const home = homes.get(name);
+    if (home !== undefined && home.bare_path !== path) {
+      const message = `is ${path}, but the home '${name}' in ${home.source} is ${home.bare_path}`;
+      issues.push({ file: origins.path, field, message });
+    }
+  });
+
+  return { value: config, issues };
 }
 
-function readToml(source: string, issues: ConfigIssue[]): Table | undefined {
-  let text: string;
-  try {
-    text = readFileSync(source, "utf8");
-  } catch (error) {
-    issues.push({ file: source, message: describeReadError(error) });
-    return undefined;
+/** Checks that a layout given by name exists. */
+export function checkLayout(config: GlobalConfig, layout: unknown, file: string, field: string): ConfigIssue[] {
+  if (typeof layout !== "string" || config.layouts.some(({ name }) => name === layout)) return [];
+  return [{ file, field, message: `names the layout '${layout}', which your global config doesn't declare` }];
+}
+
+/** Parses the text of a .bench.toml. */
+export function readBenchFile(text: string, context: FileContext): Checked<BenchFile> {
+  const issues: ConfigIssue[] = [];
+  return { value: parseToml(text, context, parseBenchFile, issues) ?? {}, issues };
+}
+
+/** One CONFIG_ERROR for all issues, without repeats, with each file's issues together. */
+export function configError(issues: readonly ConfigIssue[]): BenchError {
+  const unique = [...new Map(issues.map((issue) => [JSON.stringify(issue), issue])).values()];
+  unique.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  const count = unique.length === 1 ? "a problem" : `${unique.length} problems`;
+  return new BenchError("CONFIG_ERROR", `Your config has ${count}.`, {
+    hint: "Fix the files above, then run 'bench config validate'.",
+    details: { issues: unique },
+  });
+}
+
+function mergeScalars(config: GlobalConfig, file: GlobalFile, source: string): void {
+  for (const key of SCALARS) {
+    if (file[key] === undefined) continue;
+    Object.assign(config, { [key]: file[key] });
+    config.origins[key] = source;
   }
+}
+
+function parseToml<T>(
+  text: string,
+  context: FileContext,
+  parse: (reader: TableReader, context: FileContext) => T,
+  issues: ConfigIssue[],
+): T | undefined {
+  let table: Table;
   try {
-    return Bun.TOML.parse(text) as Table;
+    table = Bun.TOML.parse(text) as Table;
   } catch (error) {
     const detail = (error instanceof Error ? error.message : String(error)).replace(/^TOML Parse error: /, "");
-    issues.push({ file: source, message: `isn't valid TOML: ${detail}` });
+    issues.push({ file: context.source, message: `isn't valid TOML: ${detail}` });
     return undefined;
   }
-}
-
-/** Reports self-dependencies, and each cycle once, at the reference that closes it. */
-function findCycles({ files, declared }: LoadedKind<RepoConfig>): ConfigIssue[] {
-  const issues: ConfigIssue[] = [];
-  const byId = new Map<string, LoadedFile<RepoConfig>>();
-  for (const file of files) {
-    if (file.id !== undefined && declared.get(file.id) === file.source) byId.set(file.id, file);
-  }
-  const done = new Set<string>();
-  const trail: string[] = [];
-
-  const visit = (id: string): void => {
-    const file = byId.get(id);
-    if (file === undefined || done.has(id)) return;
-    trail.push(id);
-    const seen = new Set<string>();
-    for (const reference of file.references) {
-      if (reference.kind !== "dependency" || seen.has(reference.id)) continue;
-      seen.add(reference.id);
-      const start = trail.indexOf(reference.id);
-      if (start === -1) {
-        visit(reference.id);
-        continue;
-      }
-      const message =
-        reference.id === id
-          ? "can't name the repo itself"
-          : `creates a dependency cycle: ${[...trail.slice(start), reference.id].join(" -> ")}`;
-      issues.push({ file: file.source, field: reference.field, message });
-    }
-    trail.pop();
-    done.add(id);
-  };
-
-  for (const id of byId.keys()) visit(id);
-  return issues;
+  const report = (field: string, message: string): void => void issues.push({ file: context.source, field, message });
+  return parse(new TableReader(table, "", report), context);
 }

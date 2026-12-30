@@ -1,13 +1,24 @@
 # Configuration
 
-You declare repos, homes, and layouts in TOML files. bench only reads these files. It never writes them.
+bench works without any config. Add some when you want defaults, names for your repos, or homes that group them.
+
+| File | Holds |
+| --- | --- |
+| `~/.config/bench/config.toml` | Your global defaults, homes, layouts, and named repos |
+| `~/.config/bench/config.local.toml` | Private or per-machine additions, merged on top |
+| `.bench.toml` in a repo | That repo's own settings |
+
+All of them are optional. bench only reads these files. It never writes them.
 
 ```sh
-bench config validate    # check everything
-bench config show        # print what bench reads, and from which file
+bench config validate          # check everything
+bench config show              # print what bench reads, and from which file
+bench config show -R app       # include the settings of one repo
 ```
 
-## Where bench looks
+Both commands cover the global files and every home's `.bench.toml`. Inside a git repo, or with `--repo`, they cover that repo too, even if it has no `.bench.toml`. `config show` then prints its settings with every layer applied.
+
+## Where bench looks for the global files
 
 The first match wins:
 
@@ -16,67 +27,90 @@ The first match wins:
 3. `$XDG_CONFIG_HOME/bench`, when `XDG_CONFIG_HOME` is an absolute path
 4. `~/.config/bench`
 
-`--config-dir` and `BENCH_CONFIG_DIR` accept `~`, `~/...`, and paths relative to the current directory. Empty variables count as unset. A directory that doesn't exist is an empty config.
-
-## Drop-in files
-
-```text
-~/.config/bench/
-  repos.d/*.toml     one repo per file
-  homes.d/*.toml     one home per file
-  layouts/*.toml     one layout per file
-```
-
-bench loads every file, in file-name order. It skips names that start with `.` or don't end in `.toml`.
-
-Files add up; they never override each other. That lets you keep some files in a public dotfiles repo and link private ones in next to them:
-
-```text
-repos.d/
-  app.toml           from your public dotfiles
-  side-project.toml  linked from a private repo
-```
-
-Files can refer to each other wherever they come from. Two files that declare the same id are an error that names both.
+`--config-dir` and `BENCH_CONFIG_DIR` accept `~`, `~/...`, and paths relative to the current directory. Empty variables count as unset. bench reads only `config.toml` and `config.local.toml` there.
 
 ## Rules for every file
 
 - A field bench doesn't know is an error, at every level.
-- Ids and layout names start with a letter or digit and use only letters, digits, `.`, `_`, and `-`. They default to the file name without `.toml`.
+- Names of homes, repos, members, layouts, and agents start with a letter or digit and use only letters, digits, `.`, `_`, and `-`. Quote names that contain a dot: `[layouts."my.layout"]`.
+- Paths are absolute or start with `~/`. `worktree_dir` is the exception: it is relative to the repo, without `..`.
 - Strings can't be empty or blank, except arguments after the first in a command.
 - Commands are lists: the program, then its arguments. bench doesn't pass them through a shell.
 - `bench config validate` reports every problem in every file at once.
 
-## Repos
-
-`repos.d/app.toml`:
+## Global config
 
 ```toml
-bare_path = "~/code/app"
-default_branch = "main"
-protected_refs = ["release"]
 default_layout = "dev"
-review_command = ["git", "diff", "main...HEAD"]
-depends_on = ["lib"]
+default_agent = "claude"
+review_command = ["git", "diff", "origin/HEAD...HEAD"]
+trusted_roots = ["~/code"]
+
+[homes]
+hq = "~/code/hq"
+
+[layouts.dev]
+tabs = [
+  { name = "edit", command = ["vi", "."], focus = true },
+  { name = "logs", shell = "tail -f *.log | grep -i error" },
+  { name = "terminal" },
+]
+
+[repos.fork]
+path = "~/code/fork"
+default_branch = "custom"
+protected_refs = ["main"]
 ```
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `id` | string | file name | How other files refer to this repo |
-| `bare_path` | string | required | Path of the bare repo: absolute, or starting with `~/` |
-| `worktree_dir` | string | `all_worktrees` | Where worktrees go, relative to `bare_path`. No `..` |
-| `default_branch` | string | required | Main branch |
-| `protected_refs` | list of strings | `[]` | Refs to protect. Always includes `default_branch` |
-| `default_layout` | string | none | Name of a declared layout |
+| `worktree_dir` | string | `all_worktrees` | Where a repo keeps its worktrees, relative to the repo |
+| `default_layout` | string | none | Name of a layout in `[layouts]` |
+| `default_agent` | string | none | Agent to use when nothing else sets one |
 | `review_command` | command | none | Command that starts a review |
-| `depends_on` | list of strings | `[]` | Ids of declared repos this one needs. No cycles |
-| `hooks` | table | none | See below |
+| `trusted_roots` | list of paths | `[]` | See [Trust](#trust) |
+| `[homes]` | name = path | none | Your [homes](#homes) |
+| `[home_extensions.<home>.members.<name>]` | table | none | Extra [members](#homes) for a home |
+| `[layouts.<name>]` | table | none | Named [layouts](#layouts) |
+| `[repos.<name>]` | table | none | [Named repos](#named-repos) |
 
-### Hooks
+### Named repos
 
-Each phase takes a list of hooks, in order: `post_add`, `pre_merge`, `pre_remove`, `post_merge`.
+`[repos.<name>]` gives a repo a name and, if you like, settings. It suits repos without a `.bench.toml`, such as upstream forks.
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | path | required | Path of the repo |
+| any [repo setting](#repo-settings) | | none | Same as in `.bench.toml` |
+
+- Use the name from anywhere: `bench wt list -R fork`.
+- bench applies the settings whenever you work on that repo, also when you are inside it or pass its path.
+- Repos you don't name still work from inside them, or with `-R <path>`.
+
+### How config.local.toml merges
+
+| Setting | Rule |
+| --- | --- |
+| `worktree_dir`, `default_layout`, `default_agent`, `review_command` | The local value replaces the main one |
+| `trusted_roots` | Both lists count |
+| `[homes]` | Local adds homes. The same name replaces the path |
+| `[layouts]` | Local adds layouts. The same name replaces the whole layout |
+| `[home_extensions]` | Local adds members. The same member name replaces the whole member |
+| `[repos]` | Local adds repos. For the same name, it replaces the fields and hook phases it sets, except `protected_refs`, which add up. It needs `path` only for a new name |
+
+Two homes can't point to the same repo. TOML itself rejects a name that appears twice in one file.
+
+Keep `config.toml` with your public dotfiles and `config.local.toml` out of them.
+
+## Repo config
+
+Put `.bench.toml` in the root of a repo. Every field is optional:
 
 ```toml
+default_branch = "main"
+protected_refs = ["release"]
+layout = "dev"
+
 [[hooks.post_add]]
 name = "install"
 argv = ["bun", "install"]
@@ -84,12 +118,63 @@ timeout_ms = 120000
 
 [[hooks.pre_merge]]
 argv = ["bun", "test"]
-
-[[hooks.post_merge]]
-name = "notify"
-argv = ["sh", "-c", "echo merged >> ~/merges.log"]
-fail_closed = false
 ```
+
+### Which .bench.toml counts
+
+- **In a worktree or a normal clone:** the file in that worktree, committed or not. If it has none, the repo has none.
+- **In a bare repo, or through a home or member name:** the file in `<repo>/<worktree_dir>/<default branch>`. If there is none, the one committed at `HEAD`.
+
+For the second case, `worktree_dir` and the default branch come from your global config, then from the repo's `HEAD`. bench can't use `.bench.toml` to find `.bench.toml`.
+
+`bench config show` names a committed file as `<repo>@HEAD:.bench.toml`.
+
+### Repo settings
+
+These work in `.bench.toml` and in `[repos.<name>]`:
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `default_branch` | string | see below | Main branch |
+| `protected_refs` | list of strings | `[]` | Branches to protect. See [Protected refs](#protected-refs) |
+| `worktree_dir` | string | global `worktree_dir` | Where worktrees go, relative to the repo |
+| `layout` | string or [layout](#layouts) | global `default_layout` | Name of a global layout, which must exist, or a layout of its own |
+| `review_command` | command | global `review_command` | Command that starts a review |
+| `depends_on` | list of strings | `[]` | Names of repos this one needs. bench doesn't check them yet |
+| `hooks` | table | none | See [Hooks](#hooks) |
+
+### Layers
+
+bench applies these in order. For each field, and each hook phase, the last one that sets it wins:
+
+1. Global defaults
+2. `[repos.<name>]`, with `config.local.toml` merged in
+3. The repo's `.bench.toml`
+
+`.bench.toml` wins over `[repos.<name>]`, but never silently. When it changes a value you set there, bench prints a warning that names the setting and both files.
+
+A field you leave out changes nothing. A `.bench.toml` with only hooks keeps your global `default_layout`.
+
+### Protected refs
+
+`protected_refs` add up instead. bench protects the default branch, plus every ref listed in `[repos.<name>]`, in `.bench.toml`, or by any home the repo is a member of. `config.toml` and `config.local.toml` add up too. Each of these can add protection but never remove it. `bench config show -R <repo>` says which files protect each ref.
+
+### Conflicts
+
+These are errors, because bench can't tell which one you mean:
+
+- Two `[repos]` entries for the same repo.
+- A repo and a home with the same name but different paths.
+- A `layout` name your global config doesn't declare. For a name in a repo's `.bench.toml`, `bench wt list` and `bench wt show` only warn, so you can still look at a repo you cloned.
+- A `.bench.toml` that disagrees with the way bench found it. In a bare repo, bench uses `worktree_dir` and `default_branch` from `[repos.<name>]` to find the file. If the file then sets a different value, make the two match.
+
+### Default branch
+
+Without a configured `default_branch`, bench uses `origin/HEAD`, then the repo's `HEAD`. If neither names a branch, the default branch is unknown. bench never guesses `main` or `master`, and always shows where the answer comes from.
+
+### Hooks
+
+Each phase takes a list of hooks, in order: `post_add`, `pre_merge`, `pre_remove`, `post_merge`.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -98,24 +183,30 @@ fail_closed = false
 | `timeout_ms` | whole number above 0 | none | Time limit in milliseconds |
 | `fail_closed` | boolean | `true` | Whether a failing hook stops the operation |
 
-bench checks hooks today but doesn't run them yet. They run once the `bench wt` commands are available.
+bench checks hooks today but doesn't run them yet.
+
+### Trust
+
+A `.bench.toml` can name commands, and anyone who can change the repo can change them. bench marks a repo as trusted only when it is inside one of your `trusted_roots`. `~/code` covers `~/code/app`, but not `~/code-other`.
+
+`bench config show` and `--json` report `trusted`. bench doesn't run any configured command yet.
 
 ## Homes
 
-A home groups repos around one anchor repo and sets which agents can work there.
-
-`homes.d/main.toml`:
+A home is a repo that groups others. It says which agents can work there and which repos are members. A `[home]` table in `.bench.toml` makes a repo a home:
 
 ```toml
-anchor_repo = "app"
-env_var = "APP_HOME"
+[home]
+env_var = "HQ_HOME"
 allowed_agents = ["claude", "codex"]
 default_agent = "claude"
 
-[members.app]
+[home.members.app]
+path = "~/code/app"
 review_prefix = "APP"
 
-[members.lib]
+[home.members.lib]
+path = "~/code/lib"
 review_prefix = "LIB"
 base_branch = "develop"
 target_branch = "main"
@@ -123,46 +214,43 @@ target_branch = "main"
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `id` | string | file name | Name of the home |
-| `anchor_repo` | string | required | Id of a declared repo |
+| `id` | string | directory name | Name of the home. The name in your `[homes]` wins |
 | `env_var` | string | required | Environment variable for the home. Capital letters, digits, and `_`, starting with a letter |
-| `allowed_agents` | list of strings | required | At least one agent name, without repeats. Same characters as ids |
+| `allowed_agents` | list of strings | required | At least one agent name, without repeats |
 | `default_agent` | string | required | One of `allowed_agents` |
-| `members` | table | none | One table per member repo, keyed by repo id |
+| `members` | table | none | One table per member |
 
 Each member:
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `path` | path | required | Path of the member's repo |
 | `review_prefix` | string | required | Prefix for the repo's reviews |
 | `base_branch` | string | none | Branch new work starts from |
 | `target_branch` | string | none | Branch work merges into |
+| `protected_refs` | list of strings | `[]` | Branches to protect, on top of the repo's own |
 
-Quote a repo id that contains a dot: `[members."my.lib"]`.
+List your homes in the global config, so bench can find them and their members by name from anywhere:
+
+```toml
+[homes]
+hq = "~/code/hq"
+```
+
+To add private members to a public home, put them in `config.local.toml`:
+
+```toml
+[home_extensions.hq.members.side-project]
+path = "~/code/side-project"
+review_prefix = "SIDE"
+```
+
+An extension replaces a member with the same name.
 
 ## Layouts
 
-`layouts/dev.toml`:
-
-```toml
-default_agent = "claude"
-
-[[tabs]]
-name = "edit"
-command = ["vi", "."]
-focus = true
-
-[[tabs]]
-name = "logs"
-shell = "tail -f *.log | grep -i error"
-
-[[tabs]]
-name = "terminal"
-```
-
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `name` | string | file name | How repos refer to this layout |
 | `default_agent` | string | none | Agent for this layout |
 | `tabs` | list of tables | required | At least one tab, in order |
 
@@ -176,3 +264,10 @@ Each tab:
 | `focus` | boolean | `false` | Whether the tab starts focused. At most one per layout |
 
 A tab sets `command`, `shell`, or neither.
+
+A repo can have a layout of its own in `.bench.toml`:
+
+```toml
+[layout]
+tabs = [{ name = "edit", command = ["vi", "."] }, { name = "terminal" }]
+```

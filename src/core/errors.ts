@@ -10,6 +10,12 @@ const EXIT_CODES = {
   MISSING_FLAG_VALUE: EXIT_USAGE,
   UNEXPECTED_FLAG_VALUE: EXIT_USAGE,
   CONFIG_ERROR: EXIT_FAILURE,
+  NOT_IN_GIT_REPO: EXIT_FAILURE,
+  REPO_NOT_FOUND: EXIT_FAILURE,
+  AMBIGUOUS_REPO: EXIT_FAILURE,
+  WORKTREE_NOT_FOUND: EXIT_FAILURE,
+  AMBIGUOUS_WORKTREE: EXIT_FAILURE,
+  GIT_ERROR: EXIT_FAILURE,
   NOT_IMPLEMENTED: EXIT_FAILURE,
   INTERNAL_ERROR: EXIT_FAILURE,
 } as const;
@@ -23,6 +29,10 @@ export interface ConfigIssue {
   /** Path of the field inside the file, such as `hooks.post_add[0].argv`. Absent for whole-file problems. */
   readonly field?: string;
   readonly message: string;
+}
+
+export function formatIssue({ file, field, message }: ConfigIssue): string {
+  return [file, field, message].filter((part) => part !== undefined).join(": ");
 }
 
 /** Structured extras for an error. Part of the JSON envelope. */

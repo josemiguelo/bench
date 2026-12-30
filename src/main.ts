@@ -1,6 +1,6 @@
 import pkg from "../package.json" with { type: "json" };
 import { leadingPositionals, parseArgs, splitPassthrough } from "./cli/args.ts";
-import type { Command, CommandResult } from "./cli/command.ts";
+import { type Command, type CommandResult, readArguments } from "./cli/command.ts";
 import { COMMANDS } from "./cli/commands/index.ts";
 import {
   type CommandGroup,
@@ -12,7 +12,7 @@ import {
   rootHelp,
 } from "./cli/help.ts";
 import { type CliIo, type OutputContext, processIo, writeError, writeSuccess } from "./cli/output.ts";
-import type { Env } from "./config/paths.ts";
+import type { Env } from "./core/env.ts";
 import { BenchError, EXIT_OK, toBenchError } from "./core/errors.ts";
 
 /** Runs bench with the given arguments (without the program name) and returns the exit code. */
@@ -20,6 +20,7 @@ export async function runCli(
   argv: readonly string[],
   io: CliIo = processIo,
   env: Env = process.env,
+  cwd: string = currentDirectory(env),
 ): Promise<number> {
   // Read --json and the command path before parsing, so parse errors use the right format too.
   const route = findRoute(argv);
@@ -30,9 +31,14 @@ export async function runCli(
   };
 
   try {
-    const { data, human } = await dispatch(argv, route, env);
-    writeSuccess(context, data, human);
-    return EXIT_OK;
+    const { data, human, error, warnings = [] } = await dispatch(argv, route, env, cwd);
+    if (error === undefined) {
+      writeSuccess(context, data, human, warnings);
+      return EXIT_OK;
+    }
+    if (!context.json) writeSuccess(context, data, human);
+    writeError(context, error, data, warnings);
+    return error.exitCode;
   } catch (error) {
     const benchError = toBenchError(error);
     writeError(context, benchError);
@@ -65,7 +71,7 @@ function findRoute(argv: readonly string[]): Route {
   return { path, group, commandName, unknown: undefined, command: COMMANDS.get(path) };
 }
 
-async function dispatch(argv: readonly string[], route: Route, env: Env): Promise<CommandResult> {
+async function dispatch(argv: readonly string[], route: Route, env: Env, cwd: string): Promise<CommandResult> {
   const { group, commandName, command, path } = route;
   if (route.unknown !== undefined) {
     throw new BenchError("UNKNOWN_COMMAND", `Unknown command '${route.unknown}'.`, {
@@ -95,17 +101,27 @@ async function dispatch(argv: readonly string[], route: Route, env: Env): Promis
   if (command === undefined) {
     throw new BenchError("NOT_IMPLEMENTED", `'bench ${path}' isn't available yet.`);
   }
-  return command.run({ flags, args: positionals.slice(2), passthrough, env });
+  const args = readArguments(path, command.args, positionals.slice(2), passthrough);
+  return command.run({ flags, args, env, cwd });
 }
 
 function helpFor({ group, commandName, command }: Route): string {
   if (group === undefined) return rootHelp();
   if (commandName === undefined || command === undefined) return groupHelp(group);
-  return commandHelp(group, commandName, command.flags);
+  return commandHelp(group, commandName, command);
 }
 
 function helpCommand(group: CommandGroup | undefined): string {
   return group === undefined ? "bench --help" : `bench ${group.name} --help`;
+}
+
+/** The current directory. If it was deleted, falls back to its last known path. */
+function currentDirectory(env: Env): string {
+  try {
+    return process.cwd();
+  } catch {
+    return env.PWD || "/";
+  }
 }
 
 if (import.meta.main) {

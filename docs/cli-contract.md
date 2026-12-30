@@ -16,8 +16,9 @@ Scripts can rely on everything here.
 
 | | stdout | stderr |
 | --- | --- | --- |
-| Success | Result as text | |
+| Success | Result as text | `warning: <message>` for each problem that didn't stop the command |
 | Error | | `error: <message>`, then one indented line per config issue, then `hint: <hint>` if there is one |
+| Partial failure | Result as text | Warnings, then `error: <message>` |
 | Success with `--json` | JSON envelope | |
 | Error with `--json` | JSON envelope | |
 
@@ -42,6 +43,9 @@ Scripts can rely on everything here.
 ```
 
 - `command` is the part of the command path bench recognizes, such as `wt list` or `wt`. It is `bench` when there is none.
+- `ok` is `true` exactly when the exit code is 0.
+- `data` can also appear next to `error`, when only part of the command failed. It then holds everything that worked.
+- `warnings` is a list of strings. It is absent when there are none.
 - `hint` is absent when there is nothing to suggest.
 - `details` is present only when an error has more to report. See [Config errors](#config-errors).
 - `--help` returns `{ "help": "<text>" }` as `data`. `--version` returns `{ "version": "<version>" }`.
@@ -55,10 +59,22 @@ Fields that aren't set are absent.
 
 | Command | `data` |
 | --- | --- |
-| `config show` | `config_dir`, `exists`, `repos[]`, `homes[]`, `layouts[]`. Items use the field names in [config.md](config.md), with defaults filled in and a `source` file path. |
-| `config validate` | `config_dir`, `exists`, `valid` (always `true`), `counts` (`repos`, `homes`, `layouts`) |
+| `config show` | `config_dir`, `exists`, `files[]`, the global settings, `trusted_roots[]`, `homes[]`, `layouts[]`, `repos[]`, `origins`, `repo` |
+| `config validate` | `config_dir`, `exists`, `files[]`, `valid` (always `true`), `counts` (`homes`, `layouts`, `repos`), `repos[]` (`name`, `bench_file`, `trusted`): the homes, and the current or `--repo` repo |
+| `wt list` | `repos[]`: a repo with `worktrees[]`, or `name`, `path`, and `error` (`code`, `message`, `details`) |
+| `wt show` | `repo` and `worktree` |
 
-Both exit 0 with `exists: false` when the config directory doesn't exist, and exit 1 with `CONFIG_ERROR` when the config is invalid.
+**Config.** Fields use the names in [config.md](config.md). `exists` says whether there is a global config file. `source`, `bench_file`, and `origins` say which file a value comes from. `origins` has one key per setting, such as `layout` or `hooks.post_add`. In `config show`, `repos[]` holds the merged `[repos.<name>]` entries, and `repo` is the current or `--repo` repo with all layers applied. It is null outside a git repo. For both, `protected_ref_origins` lists the files that protect each ref.
+
+**Repos.** `wt` commands describe a repo with `name`, `path`, `bare`, `trusted`, `bench_file` (or null), `default_branch` (or null), and `default_branch_source`: `config` (global config), `repo` (`.bench.toml`), `origin/HEAD`, `HEAD`, or `unknown`.
+
+**Worktrees.** Fields are in [worktrees.md](worktrees.md#fields).
+
+When a `.bench.toml` overrides a setting from `[repos.<name>]`, `warnings` names the setting and both files. A `.bench.toml` with an unknown layout name is a `CONFIG_ERROR` for the `config` commands and a warning for the `wt` commands.
+
+An invalid global config stops every command that reads it with `CONFIG_ERROR`. A home that can't be read is an error for the `config` commands and a warning for the `wt` commands.
+
+`wt list --all` lists every repo even when some can't be read. It then exits 1 with the error code of the first one that failed, and `data` holds all repos. Without `--all`, a repo bench can't read returns only the error.
 
 ## Config errors
 
@@ -71,13 +87,13 @@ Both exit 0 with `exists: false` when the config directory doesn't exist, and ex
   "hint": "Fix the files above, then run 'bench config validate'.",
   "details": {
     "issues": [
-      { "file": "/home/you/.config/bench/repos.d/app.toml", "field": "bare_path", "message": "is required" }
+      { "file": "/home/you/code/app/.bench.toml", "field": "home.env_var", "message": "is required" }
     ]
   }
 }
 ```
 
-- `file` is an absolute path: a config file, or a directory bench can't read.
+- `file` is an absolute path. For a file read from a commit it is `<repo>@HEAD:.bench.toml`.
 - `field` is a path inside the file, such as `hooks.post_add[0].argv`. It is absent when the problem is the whole file.
 - `details` is absent when bench can't work out where the config directory is.
 
@@ -91,6 +107,12 @@ Both exit 0 with `exists: false` when the config directory doesn't exist, and ex
 | `MISSING_FLAG_VALUE` | 2 | A flag needs a value and has none |
 | `UNEXPECTED_FLAG_VALUE` | 2 | A boolean flag was given a value |
 | `CONFIG_ERROR` | 1 | The config is invalid, or bench can't find or read it |
+| `NOT_IN_GIT_REPO` | 1 | The current directory, or the `--repo` path, isn't in a git repo |
+| `REPO_NOT_FOUND` | 1 | The `--repo` path doesn't exist, or no home, named repo, or member has this name |
+| `AMBIGUOUS_REPO` | 1 | The `--repo` name stands for more than one repo |
+| `WORKTREE_NOT_FOUND` | 1 | No worktree has this directory name or branch |
+| `AMBIGUOUS_WORKTREE` | 1 | The name matches more than one worktree |
+| `GIT_ERROR` | 1 | git is missing, or can't read the repo |
 | `NOT_IMPLEMENTED` | 1 | The command is planned but not available yet |
 | `INTERNAL_ERROR` | 1 | bench hit a bug |
 

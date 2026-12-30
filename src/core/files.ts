@@ -1,0 +1,55 @@
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
+
+/** Resolves symlinks when the path exists. Otherwise only cleans it up. */
+export function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/** True when `path` is `root` or below it. Compares whole path segments; both must be canonical. */
+export function isInside(root: string, path: string): boolean {
+  const steps = relative(root, path);
+  return steps !== ".." && !steps.startsWith("../") && !isAbsolute(steps);
+}
+
+/** Reads a file. Returns undefined when it doesn't exist; a broken link or a non-file is an error. */
+export function readOptionalFile(path: string): string | undefined {
+  try {
+    // Checked first, because reading a device or a pipe could block forever.
+    if (!statSync(path).isFile()) throw new Error("it isn't a regular file");
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    const missing = errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR";
+    if (missing && lstatOrUndefined(path) === undefined) return undefined;
+    throw error;
+  }
+}
+
+/** Says why a path can't be read, in words that follow the path. */
+export function describeReadError(error: unknown): string {
+  switch (errorCode(error)) {
+    case "ENOENT":
+      return "is a broken link";
+    case "EACCES":
+    case "EPERM":
+      return "can't be read: you don't have permission";
+    default:
+      return `can't be read: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+function lstatOrUndefined(path: string) {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+}
+
+function errorCode(error: unknown): unknown {
+  return error instanceof Error && "code" in error ? error.code : undefined;
+}

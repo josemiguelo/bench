@@ -1,12 +1,6 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { describe, expect, test } from "bun:test";
 import { BenchError } from "../core/errors.ts";
-import { expandTilde, listDropIns, resolveConfigDir } from "./paths.ts";
-
-const scratch = mkdtempSync(join(tmpdir(), "bench-paths-"));
-afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+import { expandTilde, resolveConfigDir } from "./paths.ts";
 
 describe("expandTilde", () => {
   test.each([
@@ -28,25 +22,26 @@ describe("expandTilde", () => {
 
 describe("resolveConfigDir", () => {
   const all = { HOME: "/home/me", XDG_CONFIG_HOME: "/xdg", BENCH_CONFIG_DIR: "/env" };
+  const find = (flag: string | undefined, env: Record<string, string | undefined>) => resolveConfigDir(flag, env, "/work");
 
   test("follows the precedence", () => {
-    expect(resolveConfigDir("/flag", all)).toBe("/flag");
-    expect(resolveConfigDir(undefined, all)).toBe("/env");
-    expect(resolveConfigDir(undefined, { ...all, BENCH_CONFIG_DIR: undefined })).toBe("/xdg/bench");
-    expect(resolveConfigDir(undefined, { HOME: "/home/me" })).toBe("/home/me/.config/bench");
+    expect(find("/flag", all)).toBe("/flag");
+    expect(find(undefined, all)).toBe("/env");
+    expect(find(undefined, { ...all, BENCH_CONFIG_DIR: undefined })).toBe("/xdg/bench");
+    expect(find(undefined, { HOME: "/home/me" })).toBe("/home/me/.config/bench");
   });
 
   test("ignores empty variables and a relative XDG_CONFIG_HOME", () => {
-    expect(resolveConfigDir(undefined, { ...all, BENCH_CONFIG_DIR: "" })).toBe("/xdg/bench");
+    expect(find(undefined, { ...all, BENCH_CONFIG_DIR: "" })).toBe("/xdg/bench");
     for (const XDG_CONFIG_HOME of ["", "relative"]) {
-      expect(resolveConfigDir(undefined, { HOME: "/home/me", XDG_CONFIG_HOME })).toBe("/home/me/.config/bench");
+      expect(find(undefined, { HOME: "/home/me", XDG_CONFIG_HOME })).toBe("/home/me/.config/bench");
     }
   });
 
-  test("expands '~' and makes relative paths absolute", () => {
-    expect(resolveConfigDir("~/cfg", all)).toBe("/home/me/cfg");
-    expect(resolveConfigDir(undefined, { ...all, BENCH_CONFIG_DIR: "~/cfg" })).toBe("/home/me/cfg");
-    expect(resolveConfigDir("cfg", all)).toBe(resolve("cfg"));
+  test("expands '~' and starts relative paths at the current directory", () => {
+    expect(find("~/cfg", all)).toBe("/home/me/cfg");
+    expect(find(undefined, { ...all, BENCH_CONFIG_DIR: "~/cfg" })).toBe("/home/me/cfg");
+    expect(find("../cfg", all)).toBe("/cfg");
   });
 
   test.each([
@@ -54,24 +49,6 @@ describe("resolveConfigDir", () => {
     [undefined, { HOME: "relative" }],
     ["~/cfg", {}],
   ])("fails without a usable HOME (%j, %j)", (flag, env) => {
-    expect(() => resolveConfigDir(flag, env)).toThrow(BenchError);
-  });
-});
-
-describe("listDropIns", () => {
-  test("sorts by name and skips dotfiles and other extensions", () => {
-    const dir = join(scratch, "sorted");
-    mkdirSync(dir);
-    for (const name of ["b.toml", "a.toml", "10.toml", "Z.toml", ".hidden.toml", ".toml", "a.toml.bak", "note.md"]) {
-      writeFileSync(join(dir, name), "");
-    }
-    expect(listDropIns(dir)).toEqual(["10.toml", "Z.toml", "a.toml", "b.toml"].map((name) => join(dir, name)));
-  });
-
-  test("treats a missing directory as empty, but not a broken link", () => {
-    expect(listDropIns(join(scratch, "nope"))).toEqual([]);
-    const link = join(scratch, "link");
-    symlinkSync(join(scratch, "nope"), link);
-    expect(() => listDropIns(link)).toThrow();
+    expect(() => find(flag, env)).toThrow(BenchError);
   });
 });

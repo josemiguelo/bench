@@ -2,13 +2,14 @@
 
 bench is a CLI for your git worktrees, terminal views, and coding-agent sessions. It ships as one binary with no runtime dependencies and runs on Linux and macOS.
 
-**Status:** early. `bench config` works. The other commands below are mapped out but not available yet: running one exits 1 with `NOT_IMPLEMENTED`.
+**Status:** early. `bench config`, `bench wt list`, and `bench wt show` work. The other commands below are mapped out but not available yet: running one exits 1 with `NOT_IMPLEMENTED`.
 
 ## Explicit over hidden
 
 - **No guessing.** Unknown commands, unknown flags, and missing values are errors.
 - **Failures are visible.** Every error has a stable code and a non-zero exit code.
-- **Config is declared.** bench reads your repos, homes, and layouts from TOML files, and tells you which file each one comes from.
+- **Config is optional and traceable.** bench works in any git repo without config. When you add some, it tells you which file each value comes from.
+- **Unknown is never good news.** When bench can't read a worktree's state, it says `unknown` and why. It never reports clean or 0.
 - **Output is predictable.** Results go to stdout and errors to stderr. With `--json`, you get one JSON object on stdout either way.
 - **Your arguments stay yours.** bench never interprets anything after `--`.
 
@@ -24,27 +25,48 @@ bench is a CLI for your git worktrees, terminal views, and coding-agent sessions
 
 Run `bench --help` or `bench <group> --help` for details.
 
-## Configure
+## Look at your worktrees
 
-Declare a repo in `~/.config/bench/repos.d/app.toml`:
+Run this in any git repo. You don't need any config:
 
-```toml
-bare_path = "~/code/app"
-default_branch = "main"
+```sh
+bench wt list             # the repo you are in
+bench wt show main        # one worktree, by directory name or branch
+bench wt list -R ~/code/app
 ```
 
-Then check it and see what bench reads:
+These commands only read. They never fetch, prune, or change a repo. [docs/worktrees.md](docs/worktrees.md) explains the output.
+
+## Configure
+
+Config is optional. A repo can carry its own settings in `.bench.toml`:
+
+```toml
+default_branch = "main"
+protected_refs = ["release"]
+```
+
+Your defaults, repo names, and homes that group repos go in `~/.config/bench/config.toml`. Private additions go in `config.local.toml` next to it.
+
+```toml
+[repos.app]
+path = "~/code/app"
+```
+
+Then you can use names from anywhere:
 
 ```sh
 bench config validate
 bench config show
+bench wt list -R app
+bench wt list --all
 ```
 
 [docs/config.md](docs/config.md) covers every field.
 
 ## Build and test
 
-You need [Bun](https://bun.sh) 1.4.3 or newer.
+You need [Bun](https://bun.sh) 1.4.3 or newer, and git 2.36 or newer.
 
 ```sh
 bun install
@@ -57,6 +79,7 @@ bun run typecheck
 
 ## Docs
 
-- [Configuration](docs/config.md): config files, every field, hooks, layouts
+- [Configuration](docs/config.md): global and repo config, homes, layouts, hooks, trust
+- [Worktrees](docs/worktrees.md): what `bench wt` reports and what it never touches
 - [CLI contract](docs/cli-contract.md): exit codes, JSON output, flag rules, error codes
 - [AGENTS.md](AGENTS.md): repo layout and conventions for contributors and coding agents
