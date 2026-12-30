@@ -32,15 +32,22 @@ export interface ChangeTarget {
   warnings: string[];
 }
 
-export async function openTarget(input: ChangeInput): Promise<ChangeTarget> {
+/** What a command needs to find a repo. */
+type TargetInput = Pick<CommandInput, "env" | "cwd"> & { flags: FlagValues<typeof REPO_FLAGS & typeof CONFIG_FLAGS> };
+
+export async function openTarget(input: TargetInput): Promise<ChangeTarget> {
   const workspace = await openWorkspace(input);
   const { homes } = workspace;
   const location = await locateTarget(workspace, homes, input.flags.repo);
   // Read the settings as if from the repo's root. Otherwise a branch with an old .bench.toml, or
   // none, could be removed from the inside without the guards that protect it from everywhere else.
-  const fromRoot = { ...location, worktree: location.bare ? null : location.root };
-  const repo = await resolveRepo(workspace, fromRoot, homes);
+  const repo = await resolveRepo(workspace, atRoot(location), homes);
   return { workspace, location, repo, warnings: [...homeWarnings(homes), ...repo.warnings] };
+}
+
+/** The same repo, seen from its root instead of from one of its worktrees. */
+export function atRoot(location: RepoLocation): RepoLocation {
+  return { ...location, worktree: location.bare ? null : location.root };
 }
 
 /** The named worktree, or the one bench runs in. */
@@ -92,6 +99,12 @@ export function describePlan(phases: readonly HookPlan[], blockers: readonly Ben
   return {
     hooks: phases.flatMap(({ hooks }) => hooks),
     skip_hooks: phases.some(({ skipped }) => skipped),
+    ...describeBlockers(blockers),
+  };
+}
+
+export function describeBlockers(blockers: readonly BenchError[]) {
+  return {
     can_proceed: blockers.length === 0,
     blockers: blockers.map(({ code, message, hint, details }) => ({
       code,

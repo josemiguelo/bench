@@ -11,9 +11,9 @@ bench works without any config. Add some when you want defaults, names for your 
 All of them are optional. bench only reads these files. It never writes them.
 
 ```sh
-bench config validate          # check everything
-bench config show              # print what bench reads, and from which file
-bench config show -R app       # include the settings of one repo
+bench config validate         # check everything
+bench config show             # print what bench reads, and from which file
+bench config show --repo app  # include the settings of one repo
 ```
 
 Both commands cover the global files and every home's `.bench.toml`. Inside a git repo, or with `--repo`, they cover that repo too, even if it has no `.bench.toml`. `config show` then prints its settings with every layer applied.
@@ -67,6 +67,7 @@ protected_refs = ["main"]
 | `worktree_dir` | string | `all_worktrees` | Where a repo keeps its worktrees, relative to the repo |
 | `default_layout` | string | none | Name of a layout in `[layouts]` |
 | `default_agent` | string | none | Agent to use when nothing else sets one |
+| `mux` | string | none | Terminal multiplexer for [views](views.md#choose-a-multiplexer), such as `herdr`. `--mux` and `BENCH_MUX` win over it |
 | `review_command` | command | none | Command that starts a review |
 | `trusted_roots` | list of paths | `[]` | See [Trust](#trust) |
 | `[homes]` | name = path | none | Your [homes](#homes) |
@@ -83,15 +84,15 @@ protected_refs = ["main"]
 | `path` | path | required | Path of the repo |
 | any [repo setting](#repo-settings) | | none | Same as in `.bench.toml` |
 
-- Use the name from anywhere: `bench wt list -R fork`.
+- Use the name from anywhere: `bench wt list --repo fork`.
 - bench applies the settings whenever you work on that repo, also when you are inside it or pass its path.
-- Repos you don't name still work from inside them, or with `-R <path>`.
+- Repos you don't name still work from inside them, or with `--repo <path>`.
 
 ### How config.local.toml merges
 
 | Setting | Rule |
 | --- | --- |
-| `worktree_dir`, `default_layout`, `default_agent`, `review_command` | The local value replaces the main one |
+| `worktree_dir`, `default_layout`, `default_agent`, `mux`, `review_command` | The local value replaces the main one |
 | `trusted_roots` | Both lists count |
 | `[homes]` | Local adds homes. The same name replaces the path |
 | `[layouts]` | Local adds layouts. The same name replaces the whole layout |
@@ -125,7 +126,7 @@ argv = ["bun", "test"]
 - **In a worktree or a normal clone:** the file in that worktree, committed or not. If it has none, the repo has none.
 - **In a bare repo, or through a home or member name:** the file in `<repo>/<worktree_dir>/<default branch>`. If there is none, the one committed at `HEAD`.
 
-`bench wt add`, `merge`, and `remove` always use the second rule in a bare repo, and the main worktree's file in a normal clone. The same hooks and protected refs then apply wherever you run them.
+`bench wt add`, `open`, `merge`, and `remove`, and `bench view open`, always use the second rule in a bare repo, and the main worktree's file in a normal clone. The same hooks, layout, and protected refs then apply wherever you run them.
 
 For the second case, `worktree_dir` and the default branch come from your global config, then from the repo's `HEAD`. bench can't use `.bench.toml` to find `.bench.toml`.
 
@@ -159,7 +160,7 @@ A field you leave out changes nothing. A `.bench.toml` with only hooks keeps you
 
 ### Protected refs
 
-`protected_refs` add up instead. bench protects the default branch, plus every ref listed in `[repos.<name>]`, in `.bench.toml`, or by any home the repo is a member of. `config.toml` and `config.local.toml` add up too. Each of these can add protection but never remove it. `bench config show -R <repo>` says which files protect each ref.
+`protected_refs` add up instead. bench protects the default branch, plus every ref listed in `[repos.<name>]`, in `.bench.toml`, or by any home the repo is a member of. `config.toml` and `config.local.toml` add up too. Each of these can add protection but never remove it. `bench config show --repo <repo>` says which files protect each ref.
 
 ### Conflicts
 
@@ -216,6 +217,8 @@ An unknown placeholder, or one without a value, stops the command before anythin
 A `.bench.toml` can name commands, and anyone who can change the repo can change them. bench marks a repo as trusted only when it is inside one of your `trusted_roots`. `~/code` covers `~/code/app`, but not `~/code-other`.
 
 Hooks from your global config always run. Hooks from a `.bench.toml` run only in a trusted repo. Otherwise bench stops with `UNTRUSTED_HOOK`, and never skips them silently. It also stops when an untrusted `.bench.toml` turns off hooks you set in `[repos.<name>]`.
+
+A layout written in a `.bench.toml` works the same way: if it runs commands, bench opens it only in a trusted repo.
 
 `bench config show` and `--json` report `trusted`.
 
@@ -277,6 +280,8 @@ An extension replaces a member with the same name.
 
 ## Layouts
 
+A layout says which tabs a space in your terminal multiplexer gets. [views.md](views.md) explains how bench picks and opens one. `<agent>` in a `command` or `shell` stands for the agent.
+
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `default_agent` | string | none | Agent for this layout |
@@ -288,7 +293,7 @@ Each tab:
 | --- | --- | --- | --- |
 | `name` | string | required | Tab title |
 | `command` | command | none | Program to run, without a shell |
-| `shell` | string | none | Shell command line, for pipes and globs |
+| `shell` | string | none | Command line for `zsh -c`, for pipes and globs |
 | `focus` | boolean | `false` | Whether the tab starts focused. At most one per layout |
 
 A tab sets `command`, `shell`, or neither.

@@ -2,7 +2,7 @@
 
 bench is a CLI for your git worktrees, terminal views, and coding-agent sessions. It ships as one binary with no runtime dependencies and runs on Linux and macOS.
 
-**Status:** early. `bench config` and `bench wt` `list`, `show`, `add`, `merge`, and `remove` work. The other commands below are mapped out but not available yet: running one exits 1 with `NOT_IMPLEMENTED`.
+**Status:** early. `bench config`, `bench wt`, and `bench view` work. The other commands below are mapped out but not available yet: running one exits 1 with `NOT_IMPLEMENTED`.
 
 ## Explicit over hidden
 
@@ -19,7 +19,7 @@ bench is a CLI for your git worktrees, terminal views, and coding-agent sessions
 | --- | --- |
 | `bench config` | `show`, `validate` |
 | `bench wt` | `list`, `show`, `add`, `open`, `merge`, `remove` |
-| `bench view` | `open`, `tab`, `close` |
+| `bench view` | `open`, `close`, `open-tab`, `close-tab` |
 | `bench session` | `open`, `list`, `inspect`, `add-repo`, `handoff`, `repair`, `finish`, `drop` |
 | `bench agent` | `swap`, `permissions` |
 
@@ -30,9 +30,9 @@ Run `bench --help` or `bench <group> --help` for details.
 Run this in any git repo. You don't need any config:
 
 ```sh
-bench wt list             # the repo you are in
-bench wt show main        # one worktree, by directory name or branch
-bench wt list -R ~/code/app
+bench wt list       # the repo you are in
+bench wt show main  # one worktree, by directory name or branch
+bench wt list --repo ~/code/app
 ```
 
 These commands only read. They never fetch, prune, or change a repo. [docs/worktrees.md](docs/worktrees.md) explains the output.
@@ -59,6 +59,19 @@ bench wt merge fix                 # into the default branch
 
 bench rebases the branch if the target has new commits, runs your `pre_merge` hooks on the result, and then fast-forwards the target. It never squashes, stashes, or pushes, and it keeps the worktree and branch. [docs/worktrees.md](docs/worktrees.md#merge-a-worktree) has the rules.
 
+## Open a worktree
+
+bench can open a worktree in your terminal multiplexer, with the tabs from your layout:
+
+```sh
+export BENCH_MUX=herdr             # or set mux in your config
+bench wt open fix
+bench wt add fix --open
+bench wt remove fix --close-view
+```
+
+[docs/views.md](docs/views.md) covers layouts, single tabs, and closing spaces, and how to add another multiplexer. Herdr is the only one built in so far.
+
 ## Configure
 
 Config is optional. A repo can carry its own settings in `.bench.toml`:
@@ -80,7 +93,7 @@ Then you can use names from anywhere:
 ```sh
 bench config validate
 bench config show
-bench wt list -R app
+bench wt list --repo app
 bench wt list --all
 ```
 
@@ -103,5 +116,6 @@ bun run typecheck
 
 - [Configuration](docs/config.md): global and repo config, homes, layouts, hooks, trust
 - [Worktrees](docs/worktrees.md): what `bench wt` reports, and how it adds, merges, and removes worktrees
+- [Views](docs/views.md): how bench uses your terminal multiplexer, and how to add one
 - [CLI contract](docs/cli-contract.md): exit codes, JSON output, flag rules, error codes
 - [AGENTS.md](AGENTS.md): repo layout and conventions for contributors and coding agents

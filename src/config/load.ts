@@ -18,7 +18,7 @@ import {
 /** Global config files, in merge order: later ones win. */
 const GLOBAL_FILES = ["config.toml", "config.local.toml"];
 
-const SCALARS = ["worktree_dir", "default_layout", "default_agent", "review_command"] as const;
+const SCALARS = ["worktree_dir", "default_layout", "default_agent", "mux", "review_command"] as const;
 
 /** A [repos.<name>] entry, with both files merged. */
 export interface NamedRepo extends Omit<RepoSettings, "protected_refs">, ProtectedRefs {
@@ -38,6 +38,8 @@ export interface GlobalConfig {
   worktree_dir: string;
   default_layout?: string;
   default_agent?: string;
+  /** The terminal multiplexer for views. */
+  mux?: string;
   review_command?: string[];
   trusted_roots: string[];
   homes: HomePointer[];
@@ -54,8 +56,8 @@ export interface Checked<T> {
   issues: ConfigIssue[];
 }
 
-/** Reads and merges the global files. Returns whatever is valid, plus every issue. */
-export function readGlobalConfig(configDir: string, home: string | undefined): Checked<GlobalConfig> {
+/** Reads and merges the global files. Returns whatever is valid, plus every issue. `muxNames` are the ones bench supports. */
+export function readGlobalConfig(configDir: string, home: string | undefined, muxNames: readonly string[]): Checked<GlobalConfig> {
   const issues: ConfigIssue[] = [];
   const config: GlobalConfig = {
     config_dir: configDir,
@@ -94,6 +96,9 @@ export function readGlobalConfig(configDir: string, home: string | undefined): C
     if (file === undefined) {
       unreadable = true;
       continue;
+    }
+    if (file.mux !== undefined && !muxNames.includes(file.mux)) {
+      issues.push({ file: source, field: "mux", message: `is '${file.mux}', which bench doesn't support; use ${muxNames.join(" or ")}` });
     }
     mergeScalars(config, file, source);
     config.trusted_roots = [...new Set([...config.trusted_roots, ...(file.trusted_roots ?? [])])];

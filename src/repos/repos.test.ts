@@ -23,7 +23,7 @@ function commitBench(repo: RepoFixture, name: string, text: string): void {
 
 function open(cwd: string, config = "", local = ""): Workspace {
   const dir = writeFiles(mkdtempSync(join(scratch, "config-")), { "config.toml": config, "config.local.toml": local });
-  const { value, issues } = readGlobalConfig(dir, scratch);
+  const { value, issues } = readGlobalConfig(dir, scratch, ["herdr"]);
   expect(issues).toEqual([]);
   return { config: value, git: createGit(GIT_ENV), cwd, home: scratch };
 }

@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Env } from "./env.ts";
 
 /** The user's home directory, or undefined when HOME is unset or not absolute. */
@@ -22,6 +22,16 @@ export function canonicalPath(path: string): string {
     return realpathSync(path);
   } catch {
     return resolve(path);
+  }
+}
+
+/** Resolves symlinks in the part of an absolute path that exists. The rest can be missing. */
+export function canonicalPrefix(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(canonicalPrefix(parent), basename(path));
   }
 }
 

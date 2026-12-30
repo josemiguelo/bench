@@ -16,6 +16,8 @@ export interface CommandInput<
   readonly flags: FlagValues<F>;
   /** Positionals after the command name, by argument name. */
   readonly args: ArgumentValues<A>;
+  /** Everything after `--`. Empty unless the command accepts it. */
+  readonly passthrough: readonly string[];
   readonly env: Env;
   /** Absolute path of the directory bench runs in. */
   readonly cwd: string;
@@ -41,6 +43,8 @@ export interface Command<
   readonly flags: F;
   /** Positional arguments in order, required ones first. */
   readonly args: A;
+  /** Accept arguments after `--`. */
+  readonly passthrough?: boolean;
   /** Does the work and returns the result. Throws BenchError on failure; never prints. */
   run(input: CommandInput<F, A>): CommandResult | Promise<CommandResult>;
 }
@@ -52,15 +56,15 @@ export function defineCommand<const F extends DocumentedFlags, const A extends r
   return command;
 }
 
-/** Matches positionals to the command's arguments. Rejects missing and extra ones, and anything after `--`. */
+/** Matches positionals to the command's arguments. Rejects missing and extra ones, and anything after `--` unless the command accepts it. */
 export function readArguments(
   path: string,
-  specs: readonly ArgumentSpec[],
+  { args: specs, passthrough: accepts = false }: Pick<Command, "args" | "passthrough">,
   positionals: readonly string[],
   passthrough: readonly string[],
 ): Record<string, string | undefined> {
-  const hint = `Usage: ${commandUsage(path, specs)}`;
-  const extra = positionals[specs.length] ?? passthrough[0];
+  const hint = `Usage: ${commandUsage(path, specs, accepts)}`;
+  const extra = positionals[specs.length] ?? (accepts ? undefined : passthrough[0]);
   if (extra !== undefined) {
     throw new BenchError("USAGE_ERROR", `Unexpected argument '${extra}'.`, { hint });
   }

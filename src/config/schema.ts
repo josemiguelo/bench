@@ -89,6 +89,7 @@ export interface GlobalFile {
   worktree_dir?: string;
   default_layout?: string;
   default_agent?: string;
+  mux?: string;
   review_command?: string[];
   trusted_roots?: string[];
   homes: HomePointer[];
@@ -114,6 +115,7 @@ export function parseGlobalFile(reader: TableReader, context: FileContext): Glob
     worktree_dir: reader.relativePath("worktree_dir"),
     default_layout: reader.string("default_layout"),
     default_agent: reader.id("default_agent"),
+    mux: reader.string("mux"),
     review_command: reader.argv("review_command"),
     trusted_roots: reader.absolutePaths("trusted_roots", home)?.map(canonicalPath),
     homes: [],

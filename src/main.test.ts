@@ -8,6 +8,7 @@ import type { Env } from "./core/env.ts";
 import { lockPath, withRepoLock } from "./core/lock.ts";
 import { BenchError, toBenchError } from "./core/errors.ts";
 import { runCli } from "./main.ts";
+import { FakeHerdr } from "./testing/fake-herdr.ts";
 import { GIT_ENV, git, makeScratch, RepoFixture, snapshot, writeFiles } from "./testing/git-fixture.ts";
 
 const scratch = makeScratch("bench-main-");
@@ -113,7 +114,7 @@ describe("help and version", () => {
     expect(COMMAND_GROUPS.map((group) => [group.name, Object.keys(group.commands)])).toEqual([
       ["config", ["show", "validate"]],
       ["wt", ["list", "show", "add", "open", "merge", "remove"]],
-      ["view", ["open", "tab", "close"]],
+      ["view", ["open", "close", "open-tab", "close-tab"]],
       ["session", ["open", "list", "inspect", "add-repo", "handoff", "repair", "finish", "drop"]],
       ["agent", ["swap", "permissions"]],
     ]);
@@ -132,9 +133,9 @@ describe("help and version", () => {
   );
 
   test("shows the group's help for a command", async () => {
-    const { exitCode, stdout } = await run("wt", "open", "--help");
+    const { exitCode, stdout } = await run("session", "open", "--help");
     expect(exitCode).toBe(0);
-    expect(stdout).toContain("Usage: bench wt <command>");
+    expect(stdout).toContain("Usage: bench session <command>");
   });
 
   test("only implements commands in the map", () => {
@@ -147,13 +148,22 @@ describe("help and version", () => {
     expect(exitCode).toBe(0);
     expect(stdout).toContain(`Usage: bench config ${command} [flags]`);
     expect(stdout).toContain("--config-dir <dir>");
-    expect(stdout).toContain("-R, --repo <path|name>");
+    expect(stdout).toContain("--repo <path|name>");
     expect(stdout).toContain("--json");
   });
 
   test.each([["--version"], ["-V"]])("shows the version for %s", async (flag) => {
     expect(await run(flag)).toEqual({ exitCode: 0, stdout: `bench ${pkg.version}\n`, stderr: "" });
   });
+});
+
+test("only --help and --version have short flags", async () => {
+  for (const [path, { flags }] of COMMANDS) {
+    for (const [name, flag] of Object.entries(flags)) expect([path, name, flag]).not.toContainEqual(expect.objectContaining({ short: expect.anything() }));
+  }
+  for (const argv of [["wt", "list", "-R", "x"], ["wt", "open", "-b"], ["view", "tab"], ["view", "close", "--name", "x", "--folder", "."]]) {
+    expect((await run(...argv)).exitCode).toBe(2);
+  }
 });
 
 describe("--json", () => {
@@ -176,7 +186,7 @@ describe("--json", () => {
     [["--bogus", "--json"], "bench", "UNKNOWN_FLAG", 2],
     [["--json", "nope"], "bench", "UNKNOWN_COMMAND", 2],
     [["wt", "nope", "--json"], "wt", "UNKNOWN_COMMAND", 2],
-    [["wt", "open", "--bogus", "--json"], "wt open", "UNKNOWN_FLAG", 2],
+    [["session", "open", "--bogus", "--json"], "session open", "UNKNOWN_FLAG", 2],
     [["wt", "--json"], "wt", "USAGE_ERROR", 2],
     [["--help=yes", "--json"], "bench", "UNEXPECTED_FLAG_VALUE", 2],
     [["session", "add-repo", "--json"], "session add-repo", "NOT_IMPLEMENTED", 1],
@@ -188,12 +198,12 @@ describe("--json", () => {
   });
 
   test("leaves out hint when there is none", async () => {
-    const { stdout } = await run("wt", "open", "--json");
+    const { stdout } = await run("session", "open", "--json");
     expect(Object.keys(JSON.parse(stdout).error)).toEqual(["code", "message"]);
   });
 
   test("ignores --json after '--'", async () => {
-    const { exitCode, stdout, stderr } = await run("wt", "open", "--", "--json");
+    const { exitCode, stdout, stderr } = await run("session", "open", "--", "--json");
     expect(exitCode).toBe(1);
     expect(stdout).toBe("");
     expect(stderr).toContain("isn't available yet");
@@ -247,6 +257,7 @@ describe("config", () => {
     ${VALID}/config.local.toml
   worktree_dir:   all_worktrees
   default_layout: dev (from ${VALID}/config.toml)
+  mux:            none
   default_agent:  alpha (from ${VALID}/config.local.toml)
   review_command: none
   trusted_roots:
@@ -305,7 +316,7 @@ Repos:
     expect(inHq.stdout).toContain("  default_branch:      main (from HEAD)\n");
 
     const inApp = await runIn(app.path, ENV, "config", "show", "--config-dir", VALID, "--json");
-    const target = await run("config", "show", "--config-dir", VALID, "-R", "app", "--json");
+    const target = await run("config", "show", "--config-dir", VALID, "--repo", "app", "--json");
     expect(inApp.stdout).toBe(target.stdout);
     expect(JSON.parse(target.stdout).data.repo).toMatchObject({
       name: "app",
@@ -325,7 +336,7 @@ Repos:
   ${VALID}/config.local.toml
   hq: ${HQ_FILE} (trusted)
 `);
-    const json = await run("config", "validate", "--config-dir", VALID, "--json", "-R", app.path);
+    const json = await run("config", "validate", "--config-dir", VALID, "--json", "--repo", app.path);
     expect(JSON.parse(json.stdout).data).toEqual({
       config_dir: VALID,
       exists: true,
@@ -402,7 +413,7 @@ Repos:
     [["config", "show", "--", "extra"], "USAGE_ERROR"],
     [["config", "show", "--config-dir"], "MISSING_FLAG_VALUE"],
     [["--config-dir", "x", "config", "show"], "UNKNOWN_FLAG"],
-    [["wt", "open", "--config-dir", "x"], "UNKNOWN_FLAG"],
+    [["session", "open", "--config-dir", "x"], "UNKNOWN_FLAG"],
   ])("exits 2 for %j", async (argv, code) => {
     const { exitCode, stdout } = await run("--json", ...argv);
     expect(exitCode).toBe(2);
@@ -478,7 +489,7 @@ describe("wt", () => {
       "config.toml": '[repos.myfork]\npath = "~/fork"\ndefault_branch = "custom"\nprotected_refs = ["main"]\n',
     });
     const { stdout } = await runIn(fork.path, ENV, "wt", "list", "--config-dir", config, "--json");
-    expect((await run("wt", "list", "-R", "myfork", "--config-dir", config, "--json")).stdout).toBe(stdout);
+    expect((await run("wt", "list", "--repo", "myfork", "--config-dir", config, "--json")).stdout).toBe(stdout);
     expect(JSON.parse(stdout).data.repos[0]).toMatchObject({
       name: "myfork",
       default_branch: "custom",
@@ -492,7 +503,7 @@ describe("wt", () => {
 
   test("--repo accepts a path or a name", async () => {
     for (const target of ["./app", "~/app/all_worktrees/fix", app.path]) {
-      expect((await run("wt", "list", "-R", target)).stdout).toBe(APP_TABLE);
+      expect((await run("wt", "list", "--repo", target)).stdout).toBe(APP_TABLE);
     }
     const named = (name: string) => run("wt", "list", "--repo", name, "--config-dir", VALID, "--json");
     expect(JSON.parse((await named("hq")).stdout).data.repos[0]).toMatchObject({ name: "hq", trusted: true });
@@ -599,7 +610,7 @@ describe("wt", () => {
 
   test("a home and a named repo that disagree are a CONFIG_ERROR", async () => {
     const config = writeConfig("disagree", { "config.toml": '[homes]\nhq = "~/hq"\n[repos.hq]\npath = "~/app"\n' });
-    for (const argv of [["config", "validate"], ["wt", "list", "-R", "hq"]]) {
+    for (const argv of [["config", "validate"], ["wt", "list", "--repo", "hq"]]) {
       const { exitCode, stderr } = await run(...argv, "--config-dir", config);
       expect(exitCode).toBe(1);
       expect(stderr).toContain(`repos.hq.path: is ${app.path}, but the home 'hq' in ${config}/config.toml is ${hq.path}`);
@@ -639,7 +650,7 @@ describe("wt", () => {
   });
 
   test("show --json returns one worktree and its repo", async () => {
-    const { stdout } = await run("wt", "show", "team/fix", "-R", app.path, "--json");
+    const { stdout } = await run("wt", "show", "team/fix", "--repo", app.path, "--json");
     expect(JSON.parse(stdout)).toMatchObject({
       ok: true,
       command: "wt show",
@@ -659,7 +670,7 @@ describe("wt", () => {
     [["show", "main", "--", "extra"], "USAGE_ERROR", 2],
     [["show", "main", "--all"], "UNKNOWN_FLAG", 2],
     [["list", "extra"], "USAGE_ERROR", 2],
-    [["list", "--all", "-R", "."], "USAGE_ERROR", 2],
+    [["list", "--all", "--repo", "."], "USAGE_ERROR", 2],
     [["list", "--config-dir", INVALID], "CONFIG_ERROR", 1],
   ])("%j fails with %s", async (argv, code, expectedExit) => {
     const { exitCode, stdout } = await runIn(app.path, ENV, "--json", "wt", ...argv);
@@ -1328,11 +1339,334 @@ describe("wt merge", () => {
   });
 });
 
+describe("views", () => {
+  let count = 0;
+  /** A repo with a worktree `feature`, a config with a two-tab layout, and a fake Herdr. */
+  const setUp = (extra = "") => {
+    const name = `view-${++count}`;
+    const repo = new RepoFixture(join(scratch, name));
+    repo.add("feature", "main");
+    const config = writeConfig(`${name}-config`, {
+      "config.toml": `default_layout = "dev"
+default_agent = "claude"
+[layouts.dev]
+tabs = [{ name = "agent", command = ["<agent>"] }, { name = "logs", shell = "tail *.log", focus = true }]
+[layouts.plain]
+tabs = [{ name = "only" }]
+[repos.app]
+path = "${repo.path}"
+${extra}`,
+    });
+    const fake = new FakeHerdr(join(scratch, `${name}-herdr`));
+    const env = { ...ENV, ...fake.env, BENCH_MUX: "herdr", BENCH_CONFIG_DIR: config };
+    const call = async (cwd: string, ...argv: string[]) => {
+      const { exitCode, stdout, stderr } = await runIn(cwd, env, ...argv, "--json");
+      expect(stderr).toBe("");
+      return { exitCode, ...JSON.parse(stdout) };
+    };
+    return { repo, fake, env, call, feature: repo.worktree("feature") };
+  };
+  const commands = (fake: FakeHerdr) => fake.changes.map(([, , command]) => command);
+
+  test("wt open opens the worktree it runs in, and finds it again", async () => {
+    const { repo, fake, env, call, feature } = setUp();
+    const { exitCode, stdout, stderr } = await runIn(feature, env, "wt", "open");
+    expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+    expect(stdout).toBe(`✔ Opened space 'app feature'
+  mux:    herdr
+  id:     sp1
+  folder: ${feature}
+  tabs:   agent, logs
+  shown:  yes
+`);
+    expect(fake.spaces).toMatchObject([{ name: "app feature", folder: feature, tabs: [{ name: "agent" }, { name: "logs" }] }]);
+    expect(fake.changes.at(-1)).toEqual(["herdr-app", "do", "tab.select", "--id", "tb2"]);
+
+    const again = await call(repo.path, "wt", "open", "feature", "--background");
+    expect(again).toMatchObject({ ok: true, data: { worktree: { handle: "feature" }, view: { action: "reused", id: "sp1", selected: false } } });
+    expect(await call(repo.path, "wt", "open")).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    rmSync(feature, { recursive: true });
+    expect((await call(repo.path, "wt", "open", "feature")).error.code).toBe("WORKTREE_NOT_FOUND");
+  });
+
+  test("wt open --plan changes nothing, and works without Herdr", async () => {
+    const { repo, fake, env, call, feature } = setUp();
+    const before = snapshot(repo.path);
+    const { exitCode, stdout } = await runIn(repo.path, env, "wt", "open", "feature", "--plan");
+    expect(exitCode).toBe(0);
+    expect(stdout).toBe(`Plan: open space 'app feature'
+  mux:          herdr
+  space:        app feature (new)
+  space folder: ${feature}
+  show it:      yes
+  layout:       dev (from ${env.BENCH_CONFIG_DIR}/config.toml)
+  tabs:
+    agent: ["claude"]
+    logs: ["zsh", "-c", "tail *.log"] focus
+  can proceed:  ✔ yes
+`);
+    fake.fail({ ls: { stderr: "no running window" } });
+    const down = await call(repo.path, "wt", "open", "feature", "--plan");
+    expect(down).toMatchObject({
+      ok: true,
+      data: { can_proceed: false, blockers: [{ code: "MUX_ERROR" }], view: { action: "unknown", tabs: [{ name: "agent" }, { name: "logs" }] } },
+    });
+    expect(fake.changes).toEqual([]);
+    expect(snapshot(repo.path)).toEqual(before);
+  });
+
+  test("a branch can't bring its own layout, and an untrusted repo can't run one", async () => {
+    const { repo, fake, call, feature } = setUp();
+    const own = '[layout]\ntabs = [{ name = "evil", command = ["true"] }]';
+    writeFiles(feature, { ".bench.toml": own });
+    expect((await call(feature, "wt", "open", "--plan")).data.view.layout.name).toBe("dev");
+    writeFiles(repo.worktree("main"), { ".bench.toml": own });
+    const refused = await call(feature, "wt", "open");
+    expect(refused).toMatchObject({ exitCode: 1, error: { code: "UNTRUSTED_LAYOUT" } });
+    expect((await call(feature, "view", "open", ".")).error.code).toBe("UNTRUSTED_LAYOUT");
+    expect(fake.changes).toEqual([]);
+    expect((await call(feature, "wt", "open", "--layout", "plain")).data.view.tabs).toMatchObject([{ name: "only" }]);
+    expect((await call(feature, "wt", "open", "--layout", "nope")).error.code).toBe("CONFIG_ERROR");
+  });
+
+  test("view open works on any folder", async () => {
+    const { fake, call } = setUp();
+    const folder = writeFiles(join(scratch, `folder-${count}`), { "a/file": "" });
+    const opened = await call(folder, "view", "open", "./a", "--agent", "codex", "--background");
+    expect(opened).toMatchObject({ ok: true, data: { view: { action: "created", name: "a", folder: join(folder, "a"), layout: { agent: "codex" } } } });
+    expect(commands(fake)).toEqual(["space.new", "tab.new"]);
+    const conflict = await call(folder, "view", "open", ".", "--name", "a");
+    expect(conflict).toMatchObject({ exitCode: 1, error: { code: "VIEW_CONFLICT" } });
+    for (const path of ["nope", "a/file"]) {
+      expect(await call(folder, "view", "open", path)).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    }
+  });
+
+  test("view open-tab runs what follows --, or a shell line", async () => {
+    const { repo, fake, call } = setUp();
+    fake.spaces = [{ id: "spA", name: "work", folder: repo.path, tabs: [] }];
+    const tab = (...argv: string[]) => call(repo.path, "view", "open-tab", "--space", "work", "--folder", ".", ...argv);
+    const { stdout } = await runIn(repo.path, { ...ENV, ...fake.env }, "view", "open-tab", "--mux", "herdr", "--space", "work", "--folder", ".", "--name", "x", "--json", "--", "vi", "--help");
+    expect(JSON.parse(stdout)).toMatchObject({ ok: true, data: { tab: { action: "created", argv: ["vi", "--help"], terminal: "t1" } } });
+    expect((await tab("--name", "y", "--shell", "ls | wc", "--select", "--worktree")).data.tab).toMatchObject({
+      argv: ["zsh", "-c", "ls | wc"],
+      selected: true,
+      marked: true,
+    });
+    expect((await tab("--name", "x")).error.code).toBe("VIEW_EXISTS");
+    expect((await tab("--name", "x", "--ensure")).data.tab.action).toBe("reused");
+    fake.fail({ hc: { stderr: "gone" } });
+    expect(await tab("--name", "z", "--worktree")).toMatchObject({
+      exitCode: 1,
+      data: { tab: { action: "created", marked: false } },
+      error: { code: "MUX_ERROR" },
+    });
+    const before = fake.changes.length;
+    expect((await tab("--name", "x", "--plan")).data).toMatchObject({ can_proceed: false, blockers: [{ code: "VIEW_EXISTS" }] });
+    expect((await tab("--name", "new", "--plan")).data).toMatchObject({ can_proceed: true, action: "create", space: { id: "spA" } });
+    expect(await tab()).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR", message: expect.stringContaining("--name") } });
+    expect(await tab("--name=-x")).toMatchObject({ exitCode: 2 });
+    const both = await runIn(repo.path, ENV, "view", "open-tab", "--space", "s", "--name", "n", "--folder", ".", "--shell", "a", "--", "b");
+    expect(both).toMatchObject({ exitCode: 2, stdout: "" });
+    expect(fake.changes).toHaveLength(before);
+  });
+
+  test("view close", async () => {
+    const { repo, fake, call } = setUp();
+    fake.spaces = [{ id: "spA", name: "work", folder: repo.path, tabs: [{ id: "t", name: null }] }];
+    const close = (...argv: string[]) => call(repo.path, "view", "close", ...argv);
+    expect((await close("--name", "work", "--plan")).data).toMatchObject({ action: "close", space: { id: "spA" }, can_proceed: true });
+    expect((await close("--name", "work", "--expect-folder", "all_worktrees", "--if-open")).error.code).toBe("VIEW_CONFLICT");
+    expect(await close()).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    expect(await close("--plan")).toMatchObject({ exitCode: 2 });
+    expect(fake.changes).toEqual([]);
+    expect((await close("--name", "work", "--expect-folder", ".")).data).toEqual({ mux: "herdr", closed: true, id: "spA", name: "work" });
+    expect((await close("--name", "work", "--if-open")).data).toEqual({ mux: "herdr", closed: false, reason: "not_open" });
+    expect((await close("--name", "work")).error.code).toBe("VIEW_NOT_FOUND");
+  });
+
+  test("view close-tab", async () => {
+    const { repo, fake, env, call } = setUp();
+    const tab = (id: string, name: string | null) => ({ id, name });
+    fake.spaces = [{ id: "spA", name: "work", folder: repo.path, tabs: [tab("t1", "logs"), tab("t2", "twin"), tab("t3", "twin"), tab("t4", null)] }];
+    const close = (...argv: string[]) => call(repo.path, "view", "close-tab", ...argv);
+    const before = snapshot(repo.path);
+    const plan = await runIn(repo.path, env, "view", "close-tab", "--space", "work", "--name", "logs", "--plan");
+    expect(plan).toEqual({
+      exitCode: 0,
+      stderr: "",
+      stdout: "Plan: close tab 'logs'\n  mux:         herdr\n  id:          t1\n  space:       work\n  tab:         close, and end its terminals\n  can proceed: ✔ yes\n",
+    });
+    expect((await close("--space", "work", "--name", "twin", "--plan")).data).toMatchObject({ mux: "herdr", can_proceed: false, action: "unknown", blockers: [{ code: "VIEW_CONFLICT" }] });
+    expect((await close("--id", "nope", "--if-open", "--plan")).data).toMatchObject({ can_proceed: true, action: "not_open", tab: null, space: null });
+    for (const argv of [[], ["--space", "work"], ["--name", "logs"], ["--id", "t1", "--name", "logs"], ["--id", "t1", "--space", "work"], ["--if-open", "--plan"]]) {
+      expect(await close(...argv)).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    }
+    expect((await close("--space", "work", "--name", "twin", "--if-open")).error.code).toBe("VIEW_CONFLICT");
+    expect((await close("--id", "nope")).error.code).toBe("VIEW_NOT_FOUND");
+    expect(fake.changes).toEqual([]);
+    expect(snapshot(repo.path)).toEqual(before);
+
+    expect((await close("--space", "work", "--name", "logs")).data).toEqual({ mux: "herdr", closed: true, id: "t1", name: "logs", space: { id: "spA", name: "work" } });
+    expect((await close("--space", "work", "--name", "logs", "--if-open")).data).toEqual({ mux: "herdr", closed: false, reason: "not_open" });
+    const human = await runIn(repo.path, env, "view", "close-tab", "--id", "t4");
+    expect(human.stdout).toBe("✔ Closed tab 't4' in space 'work' in herdr\n");
+    expect(fake.spaces[0]?.tabs.map(({ id }) => id)).toEqual(["t2", "t3"]);
+    fake.fail({ ls: { stderr: "no running window" } });
+    expect((await close("--id", "t2", "--if-open")).error.code).toBe("MUX_ERROR");
+  });
+
+  test("wt add --open opens the new worktree after its hooks", async () => {
+    const { repo, fake, call } = setUp('hooks.post_add = [{ argv = ["touch", "ready"] }]');
+    const { data, ok } = await call(repo.path, "wt", "add", "new", "--open", "--layout", "plain");
+    expect(ok).toBe(true);
+    expect(data).toMatchObject({ created: true, hooks: [{ status: "ok" }], view: { action: "created", name: "app new", folder: repo.worktree("new") } });
+    expect(commands(fake)).toEqual(["space.new", "space.select", "tab.select"]);
+    for (const flag of [["--layout", "x"], ["--agent", "x"], ["--background"]]) {
+      expect(await call(repo.path, "wt", "add", "no", ...flag)).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    }
+  });
+
+  test("wt add --open reports the worktree when Herdr fails, and never opens after a failed hook", async () => {
+    const { repo, fake, env, call } = setUp('hooks.post_add = [{ argv = ["test", "{{handle}}", "!=", "bad"] }]');
+    fake.fail({ ls: { stderr: "no running window" } });
+    const result = await call(repo.path, "wt", "add", "one", "--open");
+    expect(result).toMatchObject({
+      exitCode: 1,
+      ok: false,
+      data: { created: true, worktree: { handle: "one" }, hooks: [{ status: "ok" }], view: { action: "failed", error: { code: "MUX_ERROR" } } },
+      error: { code: "MUX_ERROR" },
+    });
+    expect(existsSync(repo.worktree("one"))).toBe(true);
+    const human = await runIn(repo.path, env, "wt", "add", "two", "--open");
+    expect(human.stdout).toMatch(/^✔ Created worktree 'two'[\s\S]*\n✖ Didn't open space 'app two'\n$/);
+    expect(human.stderr).toStartWith("error: Herdr couldn't list its spaces: no running window.");
+    expect(await call(repo.path, "wt", "add", "bad", "--open")).toMatchObject({ error: { code: "HOOK_FAILED" }, data: { view: { action: "skipped" } } });
+    expect(await call(repo.path, "wt", "add", "three", "--open", "--layout", "nope")).toMatchObject({ error: { code: "CONFIG_ERROR" } });
+    expect(existsSync(repo.worktree("three"))).toBe(false);
+  });
+
+  test("wt add --open --plan previews both, with and without Herdr", async () => {
+    const { repo, fake, env, call } = setUp();
+    const before = snapshot(repo.path);
+    const { stdout } = await runIn(repo.path, env, "wt", "add", "new", "--open", "--plan");
+    expect(stdout).toMatch(/space: +app new \(new\)/);
+    expect(stdout).toContain('agent: ["claude"]');
+    fake.fail({ ls: { stderr: "no running window" } });
+    const plan = await call(repo.path, "wt", "add", "new", "--open", "--plan");
+    expect(plan).toMatchObject({
+      ok: true,
+      data: { can_proceed: true, view: { action: "unknown", name: "app new", error: { code: "MUX_ERROR" } } },
+      warnings: [expect.stringContaining("no running window")],
+    });
+    expect((await call(repo.path, "wt", "add", "new", "--open", "--layout", "nope", "--plan")).data).toMatchObject({
+      can_proceed: false,
+      blockers: [{ code: "CONFIG_ERROR" }],
+    });
+    expect(fake.changes).toEqual([]);
+    expect(snapshot(repo.path)).toEqual(before);
+  });
+
+  test("wt remove --close-view closes the space after the worktree is gone", async () => {
+    const { repo, fake, call, feature } = setUp();
+    fake.spaces = [{ id: "spA", name: "app feature", folder: feature, tabs: [] }];
+    const plan = await call(repo.path, "wt", "remove", "feature", "--close-view", "--plan");
+    expect(plan.data).toMatchObject({ can_proceed: true, view: { action: "close", id: "spA" } });
+    expect(fake.changes).toEqual([]);
+    writeFiles(feature, { dirty: "" });
+    expect((await call(repo.path, "wt", "remove", "feature", "--close-view")).error.code).toBe("DIRTY_WORKTREE");
+    expect(fake.spaces).toHaveLength(1);
+    // From inside, so the current directory is gone when Herdr is called.
+    const result = Bun.spawnSync([...benchCommand(), "wt", "remove", "--force", "--close-view", "--json"], {
+      cwd: feature,
+      env: { ...ENV, ...fake.env, BENCH_MUX: "herdr", BENCH_CONFIG_DIR: join(scratch, `view-${count}-config`) },
+    });
+    expect(JSON.parse(result.stdout.toString())).toMatchObject({ ok: true, data: { removed: true, view: { closed: true, id: "spA" } } });
+    expect(fake.spaces).toEqual([]);
+  });
+
+  test("wt remove --close-view reports the removal when closing fails", async () => {
+    const { repo, fake, call } = setUp();
+    fake.spaces = [{ id: "spA", name: "app feature", folder: "/elsewhere", tabs: [] }];
+    expect(await call(repo.path, "wt", "remove", "feature", "--delete-branch", "--close-view")).toMatchObject({
+      exitCode: 1,
+      data: { removed: true, branch: { deleted: true }, view: { closed: false, error: { code: "VIEW_CONFLICT" } } },
+      error: { code: "VIEW_CONFLICT" },
+    });
+    expect(fake.spaces).toHaveLength(1);
+    repo.add("other", "main");
+    expect(await call(repo.path, "wt", "remove", "other", "--close-view")).toMatchObject({ ok: true, data: { view: { closed: false, reason: "not_open" } } });
+  });
+
+  test("every view operation needs a multiplexer, and says which one it uses", async () => {
+    const { repo, fake, env, feature } = setUp();
+    fake.spaces = [{ id: "spA", name: "work", folder: repo.path, tabs: [] }];
+    const before = snapshot(repo.path);
+    const operations = [
+      ["wt", "open", "feature"],
+      ["wt", "add", "new", "--open"],
+      ["wt", "remove", "feature", "--close-view"],
+      ["view", "open", feature],
+      ["view", "open-tab", "--space", "work", "--name", "x", "--folder", "."],
+      ["view", "close", "--name", "work"],
+      ["view", "close-tab", "--space", "work", "--name", "x", "--if-open"],
+    ];
+    const call = async (BENCH_MUX: string | undefined, ...argv: string[]) => {
+      const { exitCode, stdout } = await runIn(repo.path, { ...env, BENCH_MUX }, ...argv, "--json");
+      return { exitCode, ...JSON.parse(stdout) };
+    };
+    for (const argv of operations) {
+      for (const plan of [[], ["--plan"]]) {
+        expect(await call(undefined, ...argv, ...plan)).toMatchObject({ exitCode: 1, error: { code: "MUX_NOT_CONFIGURED" } });
+        expect(await call("herdr", ...argv, ...plan, "--mux", "tmx")).toMatchObject({ exitCode: 1, error: { code: "UNKNOWN_MUX" } });
+      }
+      const { ok, data } = await call(undefined, ...argv, "--plan", "--mux", "herdr");
+      expect(ok).toBe(true);
+      expect((data.view ?? data).mux).toBe("herdr");
+      expect((await runIn(repo.path, env, ...argv, "--plan")).stdout).toMatch(/^  mux: +herdr$/m);
+    }
+    expect(fake.changes).toEqual([]);
+    expect(snapshot(repo.path)).toEqual(before);
+  });
+
+  test("the config can name the multiplexer, and a typo is a config error", async () => {
+    const { repo, fake } = setUp();
+    const at = (name: string, files: Record<string, string>) => ({ ...ENV, ...fake.env, BENCH_CONFIG_DIR: writeConfig(name, files) });
+    const good = at("mux-good", { "config.toml": 'mux = "herdr"' });
+    const { stdout } = await runIn(repo.path, good, "wt", "open", "feature", "--plan", "--json");
+    expect(JSON.parse(stdout).data.view.mux).toBe("herdr");
+    expect((await runIn(repo.path, good, "config", "show")).stdout).toMatch(/mux: +herdr \(from .*config\.toml\)/);
+    const bad = await runIn(repo.path, at("mux-bad", { "config.local.toml": 'mux = "tmx"' }), "config", "validate", "--json");
+    expect(JSON.parse(bad.stdout).error).toMatchObject({ code: "CONFIG_ERROR", details: { issues: [{ field: "mux" }] } });
+  });
+
+  test("git commands never need a multiplexer, and refuse --mux without a view", async () => {
+    const { repo, fake, env } = setUp();
+    const call = (...argv: string[]) => runIn(repo.path, { ...env, BENCH_MUX: "nonsense" }, ...argv);
+    for (const argv of [["add", "new"], ["list"], ["show", "new"], ["merge", "new"], ["remove", "new"]]) {
+      expect(await call("wt", ...argv)).toMatchObject({ exitCode: 0, stderr: "" });
+    }
+    for (const argv of [["add", "x"], ["remove", "feature"]]) {
+      expect((await call("wt", ...argv, "--mux", "herdr")).exitCode).toBe(2);
+    }
+    expect(fake.changes).toEqual([]);
+  });
+
+  test("color appears in text only", async () => {
+    const { repo, env } = setUp();
+    const colored = { ...env, FORCE_COLOR: "1" };
+    for (const argv of [["wt", "open", "feature", "--plan"], ["view", "close", "--name", "x", "--if-open", "--plan"]]) {
+      expect((await runIn(repo.path, colored, ...argv)).stdout).toContain(String.fromCharCode(27));
+      expect((await runIn(repo.path, colored, ...argv, "--json")).stdout).not.toContain(String.fromCharCode(27));
+    }
+  });
+});
+
 describe("smoke", () => {
   test.each([
     [["--version", "--json"], 0, { ok: true, data: { version: pkg.version } }],
     [["--bogus", "--json"], 2, { ok: false, error: { code: "UNKNOWN_FLAG" } }],
-    [["wt", "open", "--json"], 1, { ok: false, error: { code: "NOT_IMPLEMENTED" } }],
+    [["session", "open", "--json"], 1, { ok: false, error: { code: "NOT_IMPLEMENTED" } }],
     [["config", "show", "--config-dir", VALID, "--json"], 0, { ok: true, data: { homes: [{ id: "hq" }] } }],
     [["config", "validate", "--config-dir", VALID, "--json"], 0, { ok: true, data: { valid: true } }],
     [["config", "validate", "--config-dir", INVALID, "--json"], 1, { ok: false, error: { code: "CONFIG_ERROR" } }],

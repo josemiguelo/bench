@@ -12,6 +12,9 @@ export const GIT_ENV = {
   GIT_AUTHOR_EMAIL: "test@example.com",
   GIT_COMMITTER_NAME: "Test",
   GIT_COMMITTER_EMAIL: "test@example.com",
+  // Tests must never reach the Herdr window of whoever runs them.
+  BENCH_HERDR_APP: "/nonexistent/herdr-app",
+  BENCH_HC: "/nonexistent/hc",
 } satisfies Env;
 
 /** Creates a temporary directory. Canonical, because the macOS one sits behind a symlink. */

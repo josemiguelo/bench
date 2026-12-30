@@ -104,8 +104,8 @@ async function dispatch(
   if (command === undefined) {
     throw new BenchError("NOT_IMPLEMENTED", `'bench ${path}' isn't available yet.`);
   }
-  const args = readArguments(path, command.args, positionals.slice(2), passthrough);
-  return command.run({ flags, args, ...surroundings });
+  const args = readArguments(path, command, positionals.slice(2), passthrough);
+  return command.run({ flags, args, passthrough, ...surroundings });
 }
 
 function helpFor({ group, commandName, command }: Route, style: Style): string {

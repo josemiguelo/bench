@@ -147,7 +147,7 @@ hooks.post_add = [{ name = "setup", argv = ["printf", '\\033[31mred\\033[0m\\n']
     ["wt", "add", "main", "--plan"],
     ["wt", "remove", "feature", "--plan"],
   ];
-  const ERRORS = [["nope"], ["wt", "show", "nope"], ["wt", "list", "--config-dir", "missing", "-R", "nope"]];
+  const ERRORS = [["nope"], ["wt", "show", "nope"], ["wt", "list", "--config-dir", "missing", "--repo", "nope"]];
 
   test.each(READS.concat(ERRORS).map((argv) => [argv]))("%j has the same text with and without color", async (argv) => {
     const plain = await run(argv);

@@ -1,7 +1,7 @@
-import { lstatSync, realpathSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { lstatSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { BenchError } from "../core/errors.ts";
-import { isInside } from "../core/files.ts";
+import { canonicalPrefix, isInside } from "../core/files.ts";
 import { isSafeId, SAFE_ID_RULE } from "../core/names.ts";
 import { describeGitFailure, type Git, type GitResult } from "./exec.ts";
 import { gitRead } from "./read.ts";
@@ -276,19 +276,9 @@ async function checkMerged(
 
 /** The canonical directory for new worktrees. It must be inside the repo, also after following links. */
 function worktreeParent({ location, worktree_dir }: MutableRepo): string {
-  const parent = canonicalParent(join(location.root, worktree_dir));
+  const parent = canonicalPrefix(join(location.root, worktree_dir));
   if (isInside(location.root, parent)) return parent;
   throw new BenchError("CONFIG_ERROR", `worktree_dir '${worktree_dir}' leads out of ${location.root}, to ${parent}.`, {
     hint: "Use a directory inside the repo.",
   });
-}
-
-/** Follows links in the part of the path that exists. */
-function canonicalParent(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    const parent = dirname(path);
-    return parent === path ? path : join(canonicalParent(parent), basename(path));
-  }
 }

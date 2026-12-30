@@ -16,14 +16,14 @@ function write(files: Record<string, string>): string {
 /** Loads a config that must be valid. */
 function load(config: string, local?: string) {
   const dir = write({ "config.toml": config, ...(local !== undefined && { "config.local.toml": local }) });
-  const { value, issues } = readGlobalConfig(dir, HOME);
+  const { value, issues } = readGlobalConfig(dir, HOME, ["herdr"]);
   expect(issues).toEqual([]);
   return { ...value, main: join(dir, "config.toml"), local: join(dir, "config.local.toml") };
 }
 
 const format = (issues: ConfigIssue[]) =>
   issues.map(({ field, message }) => [field, message].filter((part) => part !== undefined).join(": "));
-const globalIssues = (text: string) => format(readGlobalConfig(write({ "config.toml": text }), HOME).issues);
+const globalIssues = (text: string) => format(readGlobalConfig(write({ "config.toml": text }), HOME, ["herdr"]).issues);
 const bench = (text: string) => readBenchFile(text, { source: "/app/.bench.toml", home: HOME });
 const benchIssues = (text: string) => format(bench(text).issues);
 
@@ -33,7 +33,7 @@ describe("global config files", () => {
   test("a missing directory or an empty one is an empty config", () => {
     const dir = write({});
     for (const config_dir of [join(dir, "missing"), dir]) {
-      expect(readGlobalConfig(config_dir, HOME)).toEqual({
+      expect(readGlobalConfig(config_dir, HOME, ["herdr"])).toEqual({
         value: {
           config_dir,
           files: [],
@@ -52,7 +52,7 @@ describe("global config files", () => {
 
   test("reads only config.toml and config.local.toml", () => {
     const dir = write({ "other.toml": "bogus", "repos.d/app.toml": "bogus", "config.local.toml": 'default_agent = "a"' });
-    const { value, issues } = readGlobalConfig(dir, HOME);
+    const { value, issues } = readGlobalConfig(dir, HOME, ["herdr"]);
     expect(issues).toEqual([]);
     expect(value.files).toEqual([join(dir, "config.local.toml")]);
     expect(value.default_agent).toBe("a");
@@ -148,6 +148,8 @@ hooks.post_add = [{ argv = ["true"] }]
     ['worktree_dir = "a/../b"', "worktree_dir: can't contain '..'"],
     ['default_layout = "nope"', "default_layout: names the layout 'nope'"],
     ['default_agent = "a b"', "default_agent: isn't a valid name"],
+    ['mux = "tmx"', "mux: is 'tmx', which bench doesn't support; use herdr"],
+    ["mux = 1", "mux: "],
     ["review_command = []", "review_command: must start with the program to run"],
     ['review_command = "x"', "review_command: must be a list"],
     ['trusted_roots = ["code"]', "trusted_roots[0]: must be an absolute path"],
@@ -187,13 +189,13 @@ hooks.post_add = [{ argv = ["true"] }]
   });
 
   test("reports '~' without a home directory", () => {
-    const { issues } = readGlobalConfig(write({ "config.toml": 'trusted_roots = ["~"]' }), undefined);
+    const { issues } = readGlobalConfig(write({ "config.toml": 'trusted_roots = ["~"]' }), undefined, ["herdr"]);
     expect(format(issues)).toEqual(["trusted_roots[0]: uses '~', but HOME isn't set to an absolute path"]);
   });
 
   test("collects every issue, and reports invalid TOML once", () => {
     const dir = write({ "config.toml": "a = ", "config.local.toml": 'bogus = 1\ndefault_layout = "dev"\nworktree_dir = ""' });
-    const { issues } = readGlobalConfig(dir, HOME);
+    const { issues } = readGlobalConfig(dir, HOME, ["herdr"]);
     expect(issues.map(({ file }) => file)).toEqual(
       ["config.toml", "config.local.toml", "config.local.toml"].map((name) => join(dir, name)),
     );
@@ -209,7 +211,7 @@ hooks.post_add = [{ argv = ["true"] }]
     const dir = write({});
     mkdirSync(join(dir, "config.toml"));
     symlinkSync(join(dir, "gone"), join(dir, "config.local.toml"));
-    expect(format(readGlobalConfig(dir, HOME).issues)).toEqual([
+    expect(format(readGlobalConfig(dir, HOME, ["herdr"]).issues)).toEqual([
       "can't be read: it isn't a regular file",
       "is a broken link",
     ]);
@@ -292,7 +294,7 @@ describe("config.local.toml", () => {
     expect(moved.repos).toMatchObject([{ name: "x", path: "/moved", origins: { path: moved.local } }]);
 
     const dir = write({ "config.local.toml": '[repos.x]\ndefault_branch = "a"' });
-    expect(format(readGlobalConfig(dir, HOME).issues)).toEqual(["repos.x.path: is required"]);
+    expect(format(readGlobalConfig(dir, HOME, ["herdr"]).issues)).toEqual(["repos.x.path: is required"]);
   });
 
   test("checks the merged result for paths that clash", () => {
@@ -301,7 +303,7 @@ describe("config.local.toml", () => {
       "config.local.toml": '[repos.hq]\npath = "/x"',
     });
     const [main, local] = [join(dir, "config.toml"), join(dir, "config.local.toml")];
-    expect(readGlobalConfig(dir, HOME).issues).toEqual([
+    expect(readGlobalConfig(dir, HOME, ["herdr"]).issues).toEqual([
       { file: local, field: "repos.hq.path", message: `is /x, but the home 'hq' in ${main} is /hq` },
       { file: main, field: "repos.x.path", message: `is the same repo as [repos.hq] in ${local}` },
     ]);
@@ -409,4 +411,13 @@ test("configError drops repeats and groups issues by file", () => {
   const error = configError([b, a, { ...b }]);
   expect(error).toMatchObject({ code: "CONFIG_ERROR", exitCode: 1, message: "Your config has 2 problems." });
   expect(error.details?.issues).toEqual([a, b]);
+});
+
+test("mux: the local file wins, and both files are checked", () => {
+  const dir = write({ "config.toml": 'mux = "one"', "config.local.toml": 'mux = "two"' });
+  const { value, issues } = readGlobalConfig(dir, HOME, ["one", "two"]);
+  expect(issues).toEqual([]);
+  expect(value.mux).toBe("two");
+  expect(value.origins.mux).toBe(join(dir, "config.local.toml"));
+  expect(format(readGlobalConfig(dir, HOME, ["two"]).issues)).toEqual(["mux: is 'one', which bench doesn't support; use two"]);
 });

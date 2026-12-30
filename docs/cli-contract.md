@@ -83,6 +83,8 @@ Fields that aren't set are absent.
 | `wt add --plan` | `repo`, `plan` (always `true`), `worktree` (`handle`, `path`, `branch`, `existing`, `base`, `base_oid`), and the [plan fields](#plans) |
 | `wt merge` | `repo`, `merged`, `already_up_to_date`, `rebased`, `source` (`handle`, `path`, `branch`, `old_oid`, `new_oid`), `target` (`branch`, `worktree` or null, `old_oid`, `new_oid`), `commits[]` (`oid`, `subject`, newest first), `unrelated_target_changes[]` (paths), `hooks[]` (results of both phases) |
 | `wt merge --plan` | `repo`, `plan` (always `true`), `source` (`handle`, `path`, `branch`, `oid`), `target` (`branch`, `oid`, `worktree` or null), `already_up_to_date`, `needs_rebase`, `commits[]`, `unrelated_target_changes[]`, and the [plan fields](#plans) |
+| `wt open` | `repo`, `worktree`, `view` (an [opened space](#views)) |
+| `wt open --plan` | `repo`, `worktree`, `plan` (always `true`), `view` (a [planned space](#views)), `can_proceed`, `blockers[]` |
 | `wt remove` | `repo`, `worktree` as it was before the removal, `removed`, `branch` (`name`, `deleted`), `hooks[]` (results) |
 | `wt remove --plan` | `repo`, `plan` (always `true`), `worktree`, `branch` (`name`, `action`: `keep` or `delete`, `merged`: true, false, or null), and the [plan fields](#plans) |
 
@@ -97,6 +99,28 @@ When a `.bench.toml` overrides a setting from `[repos.<name>]`, `warnings` names
 An invalid global config stops every command that reads it with `CONFIG_ERROR`. A home that can't be read is an error for the `config` commands and a warning for the `wt` commands.
 
 `wt list --all` lists every repo even when some can't be read. It then exits 1 with the error code of the first one that failed, and `data` holds all repos. Without `--all`, a repo bench can't read returns only the error.
+
+### Views
+
+[views.md](views.md) explains what these commands do.
+
+| Command | `data` |
+| --- | --- |
+| `view open` | `view` (an opened space) |
+| `view open --plan` | `plan` (always `true`), `view` (a planned space), `can_proceed`, `blockers[]` |
+| `view open-tab` | `tab`: `mux`, `action` (`created` or `reused`), `space` (`id`, `name`), `id`, `name`, `folder`, `argv` (null for a plain shell), `terminal` (null when reused or unknown), `selected`, `marked` |
+| `view open-tab --plan` | `plan` (always `true`), `mux`, `action` (`create`, `reuse`, or `unknown`), `space` or null, `id` or null, the request, `can_proceed`, `blockers[]` |
+| `view close` | `mux`, `closed`, then `id` and `name`, or `reason`: `not_open` |
+| `view close --plan` | `plan` (always `true`), `mux`, `action` (`close`, `not_open`, or `unknown`), `space` (`id`, `name`, `folder`) or null, `can_proceed`, `blockers[]` |
+| `view close-tab` | `mux`, `closed`, then `id`, `name`, and `space` (`id`, `name`), or `reason`: `not_open` |
+| `view close-tab --plan` | `plan` (always `true`), `mux`, `action` (`close`, `not_open`, or `unknown`), `tab` (`id`, `name`) or null, `space` (`id`, `name`) or null, `can_proceed`, `blockers[]` |
+
+`mux` is the name of the multiplexer. It is in every `view` and `tab` object, or next to `action` or `closed`.
+
+- **An opened space** has `mux`, `action` (`created` or `reused`), `id`, `name`, `folder`, `selected`, `tabs[]` (`id`, `name`), and `layout` (`name`, `source`, `agent`, each can be null). A reused space can have other tabs than the layout.
+- **A planned space** has `mux`, `action` (`create`, `reuse`, or `unknown`), `id` or null, `name`, `folder`, `select`, `layout`, `tabs[]` (`name`, `argv` or null, `focus`), and `error` when the action is `unknown`.
+- **`wt add --open`** adds `view`: an opened space, `action` `failed` with `name`, `folder`, and `error`, or `action` `skipped` when an earlier step failed. With `--plan`, a planned space. It is absent when a blocker says the layout can't be used.
+- **`wt remove --close-view`** adds `view`: `closed`, then `id`, or `reason`: `not_open`, `not_removed`, or `failed` with `error`. With `--plan`: `action` (`close`, `not_open`, or `unknown`), `id` or null, `name`, `folder`, and `error` when the action is `unknown`.
 
 ### Plans
 
@@ -126,6 +150,10 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 - `wt remove` with a failed `pre_remove` hook, or a new blocker after the hooks: `removed` is false.
 - `wt remove --delete-branch` when git can't delete the branch: `removed` is true, `branch.deleted` is false.
 
+- `wt add --open` when the space can't be opened: `created` is true, `view.action` is `failed`.
+- `wt remove --close-view` when the space can't be closed: `removed` is true, `view.closed` is false. If deleting the branch failed too, that is the error, and the other one is in `warnings`.
+- `wt open`, `view open`, and `view open-tab` when only part worked: `action` is `created`, and `tabs[]` or `marked` says how far it got.
+
 ## Config errors
 
 `CONFIG_ERROR` lists every problem in the config files in `details.issues`:
@@ -151,7 +179,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 
 | Code | Exit | Meaning |
 | --- | --- | --- |
-| `USAGE_ERROR` | 2 | The command line is incomplete or contradictory |
+| `USAGE_ERROR` | 2 | The command line is incomplete or contradictory, or a folder to open doesn't exist |
 | `UNKNOWN_COMMAND` | 2 | The group or command doesn't exist |
 | `UNKNOWN_FLAG` | 2 | The flag doesn't exist |
 | `MISSING_FLAG_VALUE` | 2 | A flag needs a value and has none |
@@ -160,7 +188,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `NOT_IN_GIT_REPO` | 1 | The current directory, or the `--repo` path, isn't in a git repo |
 | `REPO_NOT_FOUND` | 1 | The `--repo` path doesn't exist, or no home, named repo, or member has this name |
 | `AMBIGUOUS_REPO` | 1 | The `--repo` name stands for more than one repo |
-| `WORKTREE_NOT_FOUND` | 1 | No worktree has this directory name or branch |
+| `WORKTREE_NOT_FOUND` | 1 | No worktree has this directory name or branch, or the directory to open is missing |
 | `AMBIGUOUS_WORKTREE` | 1 | The name matches more than one worktree |
 | `GIT_ERROR` | 1 | git is missing, can't read the repo, or refuses the change. Also: `wt add` in a repo that isn't bare, and a worktree that is locked or has no branch to merge |
 | `LOCKED` | 1 | Another bench command is changing this repo, or left its lock behind |
@@ -175,6 +203,13 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `DIRTY_TARGET` | 1 | The merge target has staged changes, has files the merge would touch, is being rebased, or bench can't tell |
 | `NOT_FAST_FORWARD` | 1 | The target has commits the branch doesn't have, and `--ff-only` is set. Or the target moved while bench was working |
 | `MERGE_CONFLICT` | 1 | The rebase stopped, usually on a conflict. bench undid it |
+| `MUX_NOT_CONFIGURED` | 1 | The command needs a terminal multiplexer, and neither `--mux`, `BENCH_MUX`, nor your config names one |
+| `UNKNOWN_MUX` | 1 | bench has no connector with the name from `--mux` or `BENCH_MUX` |
+| `MUX_ERROR` | 1 | bench can't reach the multiplexer, or it reports a problem |
+| `VIEW_NOT_FOUND` | 1 | The multiplexer has no such space or tab |
+| `VIEW_EXISTS` | 1 | The space already has a tab with this name |
+| `VIEW_CONFLICT` | 1 | More than one space or tab has this name, or the space is on another folder |
+| `UNTRUSTED_LAYOUT` | 1 | The layout in the repo's `.bench.toml` runs commands, and the repo isn't in `trusted_roots` |
 | `NOT_IMPLEMENTED` | 1 | The command is planned but not available yet |
 | `INTERNAL_ERROR` | 1 | bench hit a bug |
 
@@ -205,4 +240,4 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 
 ## The `--` separator
 
-The first `--` ends bench's own arguments. Everything after it is kept verbatim, including flags, empty strings, and further `--` tokens. Commands that take no arguments reject it with `USAGE_ERROR`.
+The first `--` ends bench's own arguments. Everything after it is kept verbatim, including flags, empty strings, and further `--` tokens. Only `view open-tab` uses these arguments. Other commands reject them with `USAGE_ERROR`.

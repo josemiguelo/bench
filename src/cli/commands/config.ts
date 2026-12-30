@@ -165,6 +165,7 @@ function globalFields(style: Style, config: GlobalConfig): Field[] {
     ["files", config.files],
     from("worktree_dir", config.worktree_dir),
     from("default_layout", config.default_layout),
+    from("mux", config.mux),
     from("default_agent", config.default_agent),
     from("review_command", config.review_command && formatArgv(style, config.review_command)),
     ["trusted_roots", config.trusted_roots],

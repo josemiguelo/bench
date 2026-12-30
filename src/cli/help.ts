@@ -57,9 +57,10 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     name: "view",
     summary: "Manage terminal views",
     commands: {
-      open: "Open a view",
-      tab: "Open a tab in a view",
-      close: "Close a view",
+      open: "Open a folder as a space",
+      close: "Close a space",
+      "open-tab": "Open a tab in a space",
+      "close-tab": "Close a tab",
     },
   },
   {
@@ -127,9 +128,9 @@ export function groupHelp(style: Style, group: CommandGroup): string {
 }
 
 /** The command line for a command, such as `bench wt show <repo> <name> [flags]`. */
-export function commandUsage(path: string, args: readonly ArgumentSpec[]): string {
+export function commandUsage(path: string, args: readonly ArgumentSpec[], passthrough = false): string {
   const names = args.map(({ name, required }) => (required ? `<${name}>` : `[<${name}>]`));
-  return ["bench", path, ...names, "[flags]"].join(" ");
+  return ["bench", path, ...names, "[flags]", ...(passthrough ? ["[-- <args>...]"] : [])].join(" ");
 }
 
 /** Help for one command, including the flags only it accepts. */
@@ -137,12 +138,12 @@ export function commandHelp(
   style: Style,
   group: CommandGroup,
   name: string,
-  { flags, args }: { flags: DocumentedFlags; args: readonly ArgumentSpec[] },
+  { flags, args, passthrough }: { flags: DocumentedFlags; args: readonly ArgumentSpec[]; passthrough?: boolean },
 ): string {
   return [
     formatTitle(style, `bench ${group.name} ${name}`, group.commands[name] ?? ""),
     "",
-    formatUsage(style, commandUsage(`${group.name} ${name}`, args)),
+    formatUsage(style, commandUsage(`${group.name} ${name}`, args, passthrough)),
     "",
     style.section("Flags:"),
     formatNames(style, [...flagRows(flags), ...flagRows(GLOBAL_FLAGS)]),

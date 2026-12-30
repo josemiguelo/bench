@@ -40,6 +40,11 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/repos/resolve.ts` | Applying config layers to a repo, default branch |
 | `src/repos/target.ts` | `--repo` and `--all` lookup |
 | `src/repos/hooks.ts` | Hook trust and placeholder values for a repo |
+| `src/mux/types.ts` | What bench needs from a terminal multiplexer: `MuxConnector` |
+| `src/mux/registry.ts` | The built-in connectors, and choosing one |
+| `src/mux/connectors/` | One file for each multiplexer |
+| `src/mux/layout.ts` | Picking a layout, its trust, and the commands of its tabs |
+| `src/mux/views.ts` | The safety rules for opening and closing spaces and tabs |
 | `src/core/env.ts` | The `Env` type, and dropping git's repo variables |
 | `src/core/files.ts` | Canonical paths, `~` expansion, and safe file reads |
 | `src/core/names.ts` | The rule for safe names |
@@ -49,6 +54,8 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/core/errors.ts` | `BenchError`, error codes, exit codes |
 | `docs/cli-contract.md` | Public CLI behavior |
 | `docs/config.md` | Public config format |
+| `docs/views.md` | Views, and how to add a connector |
+| `docs/connectors/` | One page for each multiplexer |
 | `docs/worktrees.md` | What `bench wt` reports and changes |
 | `src/testing/` | Test helpers, never imported by the app |
 
@@ -59,12 +66,18 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - `src/core/` never imports from the other folders.
 - `src/config/` and `src/git/` import only from `src/core/`. They never import from each other.
 - `src/repos/` combines config and git. It never imports from `src/cli/`.
-- Only `src/git/exec.ts` starts git. Everything else takes a `Git` runner as an argument. Only `src/core/hooks.ts` starts other programs.
+- Only `src/git/exec.ts` starts git. Everything else takes a `Git` runner as an argument. Only `src/core/hooks.ts` and the files in `src/mux/connectors/` start other programs.
 - Every git call that reads goes through `gitRead`. Only `runCommand` in `src/git/mutate.ts` changes a repo, and it runs exactly the command `--plan` shows. Nothing prunes or fetches.
 - Commands that change a repo hold its lock, and plan inside it. `--plan` takes no lock and writes nothing. Tests compare snapshots of the disk.
 - Commands that change a repo read its config from the root, never from the current worktree, so guards don't depend on where you run them.
 - Commands that move branches turn off git settings that stash, squash, or move other branches. Git also overwrites ignored files silently, so check for them first.
+- Open and close views after the repo's lock is released. Closing one can end bench itself.
+- Tests use `MockMux` for the rules, and `FakeHerdr` for the Herdr connector. `GIT_ENV` points at programs that don't exist, so no test reaches a real window.
 - Guards fail closed. Never skip a hook silently, and never run one from an untrusted `.bench.toml`.
+- `src/mux/` never imports from `src/cli/`. Everything a multiplexer needs, such as its programs, variables, and hints, stays in its file in `src/mux/connectors/`. Only `src/mux/registry.ts` imports those files. A test checks both.
+- Connectors do single steps. What is safe to reuse or close is decided in `src/mux/views.ts`, for all of them.
+- Never pick a multiplexer by guessing. It comes from `--mux`, `BENCH_MUX`, or the config. Commands without a view never need one.
+- `src/config/` gets the names of the multiplexers as an argument, because it can't import from `src/mux/`.
 - `src/cli/` never imports from `src/main.ts`.
 - Only `src/cli/output.ts` writes to stdout or stderr, always through `CliIo`.
 - Only `src/cli/style.ts` contains ANSI escape codes or names a color. Everything else calls a role, such as `style.warn`, on the `Style` it gets. Only `runCli` decides whether color is on.
@@ -79,6 +92,7 @@ Tests sit next to the code they cover, as `*.test.ts`.
 
 ## Conventions
 
+- Commands have no short flags. Only the global `-h` and `-V` exist. Examples always use the long form.
 - Zero runtime dependencies. Dev dependencies are fine when they earn their place.
 - Code works on Linux and macOS. Avoid platform-specific paths and tools.
 - The build uses CommonJS bytecode, so don't use top-level `await`.
