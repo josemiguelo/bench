@@ -1,23 +1,37 @@
 import pkg from "../package.json" with { type: "json" };
-import { isFlagToken, parseArgs, splitPassthrough, type FlagSpecs } from "./cli/args.ts";
-import { type CommandGroup, findGroup, groupHelp, hasCommand, rootHelp } from "./cli/help.ts";
+import { leadingPositionals, parseArgs, splitPassthrough } from "./cli/args.ts";
+import type { Command, CommandResult } from "./cli/command.ts";
+import { COMMANDS } from "./cli/commands/index.ts";
+import {
+  type CommandGroup,
+  commandHelp,
+  findGroup,
+  GLOBAL_FLAGS,
+  groupHelp,
+  hasCommand,
+  rootHelp,
+} from "./cli/help.ts";
 import { type CliIo, type OutputContext, processIo, writeError, writeSuccess } from "./cli/output.ts";
+import type { Env } from "./config/paths.ts";
 import { BenchError, EXIT_OK, toBenchError } from "./core/errors.ts";
 
-const GLOBAL_FLAGS = {
-  help: { type: "boolean", short: "h" },
-  version: { type: "boolean", short: "V" },
-  json: { type: "boolean" },
-} as const satisfies FlagSpecs;
-
 /** Runs bench with the given arguments (without the program name) and returns the exit code. */
-export async function runCli(argv: readonly string[], io: CliIo = processIo): Promise<number> {
+export async function runCli(
+  argv: readonly string[],
+  io: CliIo = processIo,
+  env: Env = process.env,
+): Promise<number> {
   // Read --json and the command path before parsing, so parse errors use the right format too.
-  const { own } = splitPassthrough(argv);
-  const context: OutputContext = { io, json: own.includes("--json"), command: commandPath(own) };
+  const route = findRoute(argv);
+  const context: OutputContext = {
+    io,
+    json: splitPassthrough(argv).own.includes("--json"),
+    command: route.path,
+  };
 
   try {
-    dispatch(argv, context);
+    const { data, human } = await dispatch(argv, route, env);
+    writeSuccess(context, data, human);
     return EXIT_OK;
   } catch (error) {
     const benchError = toBenchError(error);
@@ -26,62 +40,72 @@ export async function runCli(argv: readonly string[], io: CliIo = processIo): Pr
   }
 }
 
-function dispatch(argv: readonly string[], context: OutputContext): void {
-  const { flags, positionals, passthrough } = parseArgs(argv, GLOBAL_FLAGS);
-  const [groupName, commandName] = positionals;
-  const group = groupName === undefined ? undefined : requireGroup(groupName);
-  if (group !== undefined && commandName !== undefined) requireCommand(group, commandName);
+interface Route {
+  /** The part of the command path bench knows, such as `wt` or `wt list`. `bench` when there is none. */
+  readonly path: string;
+  readonly group: CommandGroup | undefined;
+  readonly commandName: string | undefined;
+  /** The first name bench doesn't know, with its group: `nope` or `wt nope`. */
+  readonly unknown: string | undefined;
+  /** Undefined while the command isn't implemented. */
+  readonly command: Command | undefined;
+}
 
-  if (flags.version) {
-    writeSuccess(context, { version: pkg.version }, `bench ${pkg.version}`);
-    return;
+function findRoute(argv: readonly string[]): Route {
+  const none = { group: undefined, commandName: undefined, unknown: undefined, command: undefined };
+  const [groupName, commandName] = leadingPositionals(argv, GLOBAL_FLAGS);
+  if (groupName === undefined) return { ...none, path: "bench" };
+
+  const group = findGroup(groupName);
+  if (group === undefined) return { ...none, path: "bench", unknown: groupName };
+  if (commandName === undefined) return { ...none, path: group.name, group };
+
+  const path = `${group.name} ${commandName}`;
+  if (!hasCommand(group, commandName)) return { ...none, path: group.name, group, unknown: path };
+  return { path, group, commandName, unknown: undefined, command: COMMANDS.get(path) };
+}
+
+async function dispatch(argv: readonly string[], route: Route, env: Env): Promise<CommandResult> {
+  const { group, commandName, command, path } = route;
+  if (route.unknown !== undefined) {
+    throw new BenchError("UNKNOWN_COMMAND", `Unknown command '${route.unknown}'.`, {
+      hint: `Run '${helpCommand(group)}' to see what you can run.`,
+    });
   }
 
+  const specs = { ...command?.flags, ...GLOBAL_FLAGS };
+  const { flags, positionals, passthrough } = parseArgs(argv, specs);
+
+  if (flags.version) return { data: { version: pkg.version }, human: `bench ${pkg.version}` };
   if (flags.help || (group === undefined && passthrough.length === 0)) {
-    const help = group === undefined ? rootHelp() : groupHelp(group);
-    writeSuccess(context, { help }, help);
-    return;
+    const help = helpFor(route);
+    return { data: { help }, human: help };
   }
 
   if (group === undefined) {
     throw new BenchError("USAGE_ERROR", "You need to name a command before '--'.", {
-      hint: "Run 'bench --help' to see what you can run.",
+      hint: `Run '${helpCommand(group)}' to see what you can run.`,
     });
   }
   if (commandName === undefined) {
-    throw new BenchError("USAGE_ERROR", `'bench ${group.name}' needs a command.`, {
-      hint: `Run 'bench ${group.name} --help' to see its commands.`,
+    throw new BenchError("USAGE_ERROR", `'bench ${path}' needs a command.`, {
+      hint: `Run '${helpCommand(group)}' to see what you can run.`,
     });
   }
-  throw new BenchError("NOT_IMPLEMENTED", `'bench ${group.name} ${commandName}' isn't available yet.`);
-}
-
-function requireGroup(name: string): CommandGroup {
-  const group = findGroup(name);
-  if (group === undefined) {
-    throw new BenchError("UNKNOWN_COMMAND", `Unknown command '${name}'.`, {
-      hint: "Run 'bench --help' to see what you can run.",
-    });
+  if (command === undefined) {
+    throw new BenchError("NOT_IMPLEMENTED", `'bench ${path}' isn't available yet.`);
   }
-  return group;
+  return command.run({ flags, args: positionals.slice(2), passthrough, env });
 }
 
-function requireCommand(group: CommandGroup, name: string): void {
-  if (!hasCommand(group, name)) {
-    throw new BenchError("UNKNOWN_COMMAND", `Unknown command '${group.name} ${name}'.`, {
-      hint: `Run 'bench ${group.name} --help' to see its commands.`,
-    });
-  }
+function helpFor({ group, commandName, command }: Route): string {
+  if (group === undefined) return rootHelp();
+  if (commandName === undefined || command === undefined) return groupHelp(group);
+  return commandHelp(group, commandName, command.flags);
 }
 
-/** The known command path in the arguments, such as `wt` or `wt list`. `bench` when there is none. */
-function commandPath(own: readonly string[]): string {
-  const [groupName, commandName] = own.filter((token) => !isFlagToken(token));
-  const group = groupName === undefined ? undefined : findGroup(groupName);
-  if (group === undefined) return "bench";
-  return commandName !== undefined && hasCommand(group, commandName)
-    ? `${group.name} ${commandName}`
-    : group.name;
+function helpCommand(group: CommandGroup | undefined): string {
+  return group === undefined ? "bench --help" : `bench ${group.name} --help`;
 }
 
 if (import.meta.main) {

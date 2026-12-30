@@ -9,8 +9,10 @@ export interface FlagSpec {
 /** Flag specs keyed by long name, without the dashes. */
 export type FlagSpecs = Readonly<Record<string, FlagSpec>>;
 
+type FlagValue<T extends FlagSpec["type"]> = T extends "boolean" ? boolean : string | undefined;
+
 export type FlagValues<S extends FlagSpecs> = {
-  [K in keyof S]: S[K]["type"] extends "boolean" ? boolean : string | undefined;
+  readonly [K in keyof S]: FlagValue<S[K]["type"]>;
 };
 
 export interface ParsedArgs<S extends FlagSpecs> {
@@ -28,8 +30,21 @@ export function splitPassthrough(argv: readonly string[]): { own: string[]; pass
 }
 
 /** True for `-x` and `--x`. A lone `-` is a positional or a value. */
-export function isFlagToken(token: string): boolean {
+function isFlagToken(token: string): boolean {
   return token.length > 1 && token.startsWith("-");
+}
+
+/**
+ * Returns the positionals that come before the first flag not in `booleanSpecs`. Finds the
+ * command name while the command's own flags, and so their values, are still unknown.
+ */
+export function leadingPositionals(argv: readonly string[], booleanSpecs: FlagSpecs): string[] {
+  const positionals: string[] = [];
+  for (const token of splitPassthrough(argv).own) {
+    if (!isFlagToken(token)) positionals.push(token);
+    else if (findFlagName(token.split("=", 1)[0]!, booleanSpecs) === undefined) break;
+  }
+  return positionals;
 }
 
 /**

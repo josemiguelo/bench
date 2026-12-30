@@ -1,4 +1,4 @@
-import type { BenchError, ErrorCode } from "../core/errors.ts";
+import type { BenchError, ErrorCode, ErrorDetails } from "../core/errors.ts";
 
 /** Where output goes. Tests inject their own writers. */
 export interface CliIo {
@@ -20,7 +20,7 @@ export interface SuccessEnvelope {
 export interface ErrorEnvelope {
   ok: false;
   command: string;
-  error: { code: ErrorCode; message: string; hint?: string };
+  error: { code: ErrorCode; message: string; hint?: string; details?: ErrorDetails };
 }
 
 export interface OutputContext {
@@ -41,16 +41,26 @@ export function writeSuccess(context: OutputContext, data: unknown, human: strin
 
 /** Writes an error: text to stderr, or the JSON envelope to stdout. */
 export function writeError(context: OutputContext, error: BenchError): void {
-  const { code, message, hint } = error;
+  const { code, message, hint, details } = error;
   if (context.json) {
     writeEnvelope(context.io, {
       ok: false,
       command: context.command,
-      error: hint === undefined ? { code, message } : { code, message, hint },
+      error: {
+        code,
+        message,
+        ...(hint !== undefined && { hint }),
+        ...(details !== undefined && { details }),
+      },
     });
     return;
   }
-  context.io.stderr(`error: ${message}\n${hint === undefined ? "" : `hint: ${hint}\n`}`);
+  const lines = [`error: ${message}`];
+  for (const issue of details?.issues ?? []) {
+    lines.push(`  ${[issue.file, issue.field, issue.message].filter((part) => part !== undefined).join(": ")}`);
+  }
+  if (hint !== undefined) lines.push(`hint: ${hint}`);
+  context.io.stderr(`${lines.join("\n")}\n`);
 }
 
 function writeEnvelope(io: CliIo, envelope: SuccessEnvelope | ErrorEnvelope): void {

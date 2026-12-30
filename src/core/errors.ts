@@ -9,6 +9,7 @@ const EXIT_CODES = {
   UNKNOWN_FLAG: EXIT_USAGE,
   MISSING_FLAG_VALUE: EXIT_USAGE,
   UNEXPECTED_FLAG_VALUE: EXIT_USAGE,
+  CONFIG_ERROR: EXIT_FAILURE,
   NOT_IMPLEMENTED: EXIT_FAILURE,
   INTERNAL_ERROR: EXIT_FAILURE,
 } as const;
@@ -16,17 +17,38 @@ const EXIT_CODES = {
 export type ErrorCode = keyof typeof EXIT_CODES;
 export type ErrorExitCode = (typeof EXIT_CODES)[ErrorCode];
 
+/** One problem in one config file. `message` reads on from `field`: "bare_path: is required". */
+export interface ConfigIssue {
+  readonly file: string;
+  /** Path of the field inside the file, such as `hooks.post_add[0].argv`. Absent for whole-file problems. */
+  readonly field?: string;
+  readonly message: string;
+}
+
+/** Structured extras for an error. Part of the JSON envelope. */
+export interface ErrorDetails {
+  readonly issues: readonly ConfigIssue[];
+}
+
+interface BenchErrorOptions {
+  hint?: string;
+  details?: ErrorDetails;
+  cause?: unknown;
+}
+
 export class BenchError extends Error {
   override readonly name = "BenchError";
   readonly code: ErrorCode;
   readonly exitCode: ErrorExitCode;
   readonly hint: string | undefined;
+  readonly details: ErrorDetails | undefined;
 
-  constructor(code: ErrorCode, message: string, options: { hint?: string; cause?: unknown } = {}) {
+  constructor(code: ErrorCode, message: string, options: BenchErrorOptions = {}) {
     super(message, { cause: options.cause });
     this.code = code;
     this.exitCode = EXIT_CODES[code];
     this.hint = options.hint;
+    this.details = options.details;
   }
 }
 

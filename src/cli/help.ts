@@ -1,3 +1,21 @@
+import type { FlagSpec } from "./args.ts";
+
+/** A flag spec with the text help shows for it. */
+export interface DocumentedFlag extends FlagSpec {
+  readonly summary: string;
+  /** Placeholder for a value flag, such as `dir`. */
+  readonly valueName?: string;
+}
+
+export type DocumentedFlags = Readonly<Record<string, DocumentedFlag>>;
+
+/** Flags every command accepts. All are boolean, so they can come before the command name. */
+export const GLOBAL_FLAGS = {
+  help: { type: "boolean", short: "h", summary: "Show help" },
+  version: { type: "boolean", short: "V", summary: "Show the version" },
+  json: { type: "boolean", summary: "Print one JSON object to stdout" },
+} as const satisfies DocumentedFlags;
+
 export interface CommandGroup {
   readonly name: string;
   readonly summary: string;
@@ -60,12 +78,6 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
   },
 ];
 
-const GLOBAL_FLAGS: readonly Row[] = [
-  ["-h, --help", "Show help"],
-  ["-V, --version", "Show the version"],
-  ["--json", "Print one JSON object to stdout"],
-];
-
 export function findGroup(name: string): CommandGroup | undefined {
   return COMMAND_GROUPS.find((group) => group.name === name);
 }
@@ -84,7 +96,7 @@ export function rootHelp(): string {
     formatRows(COMMAND_GROUPS.map((group) => [group.name, group.summary])),
     "",
     "Flags:",
-    formatRows(GLOBAL_FLAGS),
+    formatRows(flagRows(GLOBAL_FLAGS)),
     "",
     "Run 'bench <group> --help' to see a group's commands.",
   ].join("\n");
@@ -100,8 +112,30 @@ export function groupHelp(group: CommandGroup): string {
     formatRows(Object.entries(group.commands)),
     "",
     "Flags:",
-    formatRows(GLOBAL_FLAGS),
+    formatRows(flagRows(GLOBAL_FLAGS)),
+    "",
+    `Run 'bench ${group.name} <command> --help' to see a command's flags.`,
   ].join("\n");
+}
+
+/** Help for one command, including the flags only it accepts. */
+export function commandHelp(group: CommandGroup, name: string, flags: DocumentedFlags): string {
+  return [
+    `bench ${group.name} ${name} - ${group.commands[name] ?? ""}`,
+    "",
+    `Usage: bench ${group.name} ${name} [flags]`,
+    "",
+    "Flags:",
+    formatRows([...flagRows(flags), ...flagRows(GLOBAL_FLAGS)]),
+  ].join("\n");
+}
+
+function flagRows(flags: DocumentedFlags): Row[] {
+  return Object.entries(flags).map(([name, flag]) => {
+    const short = flag.short === undefined ? "" : `-${flag.short}, `;
+    const value = flag.type === "value" ? ` <${flag.valueName ?? "value"}>` : "";
+    return [`${short}--${name}${value}`, flag.summary];
+  });
 }
 
 type Row = readonly [label: string, summary: string];
