@@ -24,7 +24,7 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/cli/format.ts` | Shared text formatting: fields, tables, lists |
 | `src/cli/commands/` | Command implementations, registered in `index.ts` |
 | `src/cli/output.ts` | Output writers and the JSON envelope |
-| `src/config/paths.ts` | Config directory lookup, `~` expansion |
+| `src/config/paths.ts` | Config directory lookup |
 | `src/config/reader.ts` | Typed, issue-collecting access to a TOML table |
 | `src/config/schema.ts` | Config types and per-file validation |
 | `src/config/layers.ts` | Combining layers of repo settings, and where each one comes from |
@@ -33,15 +33,21 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/git/read.ts` | Running git without its side writes |
 | `src/git/repo.ts` | Finding the repo around a path |
 | `src/git/worktrees.ts` | Read-only worktree inventory and lookup |
+| `src/git/mutate.ts` | Planning worktree changes, and running the planned git commands |
 | `src/repos/workspace.ts` | Finding `.bench.toml`, loading homes, trust |
 | `src/repos/resolve.ts` | Applying config layers to a repo, default branch |
 | `src/repos/target.ts` | `--repo` and `--all` lookup |
-| `src/core/env.ts` | The `Env` type |
-| `src/core/files.ts` | Canonical paths and safe file reads |
+| `src/repos/hooks.ts` | Hook trust and placeholder values for a repo |
+| `src/core/env.ts` | The `Env` type, and dropping git's repo variables |
+| `src/core/files.ts` | Canonical paths, `~` expansion, and safe file reads |
+| `src/core/names.ts` | The rule for safe names |
+| `src/core/lock.ts` | State directory and per-repo locks |
+| `src/core/hooks.ts` | Filling in and running hooks |
+| `src/core/signals.ts` | Cleanup when a signal ends bench |
 | `src/core/errors.ts` | `BenchError`, error codes, exit codes |
 | `docs/cli-contract.md` | Public CLI behavior |
 | `docs/config.md` | Public config format |
-| `docs/worktrees.md` | What the worktree inventory reports |
+| `docs/worktrees.md` | What `bench wt` reports and changes |
 | `src/testing/` | Test helpers, never imported by the app |
 
 Tests sit next to the code they cover, as `*.test.ts`.
@@ -51,8 +57,11 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - `src/core/` never imports from the other folders.
 - `src/config/` and `src/git/` import only from `src/core/`. They never import from each other.
 - `src/repos/` combines config and git. It never imports from `src/cli/`.
-- Only `src/git/exec.ts` starts git. Everything else takes a `Git` runner as an argument.
-- Every git call goes through `gitRead` today. Nothing prunes, fetches, or takes locks, and tests check that nothing on disk changes.
+- Only `src/git/exec.ts` starts git. Everything else takes a `Git` runner as an argument. Only `src/core/hooks.ts` starts other programs.
+- Every git call that reads goes through `gitRead`. Only `runCommand` in `src/git/mutate.ts` changes a repo, and it runs exactly the command `--plan` shows. Nothing prunes or fetches.
+- Commands that change a repo hold its lock, and plan inside it. `--plan` takes no lock and writes nothing. Tests compare snapshots of the disk.
+- Commands that change a repo read its config from the root, never from the current worktree, so guards don't depend on where you run them.
+- Guards fail closed. Never skip a hook silently, and never run one from an untrusted `.bench.toml`.
 - `src/cli/` never imports from `src/main.ts`.
 - Only `src/cli/output.ts` writes to stdout or stderr, always through `CliIo`.
 - Only the entrypoint block in `src/main.ts` reads `process.argv` or sets the exit code, and only `runCli` reads `process.env` or the current directory. Commands get `env` and `cwd` as input. Everything else throws `BenchError`.

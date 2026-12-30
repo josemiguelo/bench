@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { BenchError } from "../core/errors.ts";
-import { expandTilde, resolveConfigDir } from "./paths.ts";
+import { expandTilde } from "../core/files.ts";
+import { resolveConfigDir } from "./paths.ts";
 
 describe("expandTilde", () => {
   test.each([

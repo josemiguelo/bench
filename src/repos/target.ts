@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { GlobalConfig } from "../config/load.ts";
-import { expandTilde } from "../config/paths.ts";
 import { BenchError } from "../core/errors.ts";
+import { expandTilde } from "../core/files.ts";
 import { findRepo, type RepoLocation } from "../git/repo.ts";
 import { type LoadedHome, openNamedRepo, type Workspace } from "./workspace.ts";
 

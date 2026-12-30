@@ -1,0 +1,294 @@
+import { lstatSync, realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { BenchError } from "../core/errors.ts";
+import { isInside } from "../core/files.ts";
+import { isSafeId, SAFE_ID_RULE } from "../core/names.ts";
+import { describeGitFailure, type Git, type GitResult } from "./exec.ts";
+import { gitRead } from "./read.ts";
+import type { RepoLocation } from "./repo.ts";
+import { type InventoryRepo, inspectWorktree, type RegisteredWorktree, type Worktree } from "./worktrees.ts";
+
+// Planning only reads, and finds every reason not to go on. Only runCommand changes a repo.
+
+export interface MutableRepo extends InventoryRepo {
+  /** Relative to the repo's root. */
+  worktree_dir: string;
+}
+
+export interface AddRequest {
+  handle: string;
+  branch: string;
+  /** Defaults to the repo's default branch. */
+  base: string | undefined;
+  /** Check out a branch that exists instead of creating one. */
+  existing: boolean;
+}
+
+export interface AddPlan {
+  handle: string;
+  path: string;
+  branch: string;
+  existing: boolean;
+  /** Null with `existing`, which has no base. */
+  base: string | null;
+  base_oid: string | null;
+  /** The exact git command. */
+  command: string[];
+  blockers: BenchError[];
+}
+
+export interface RemoveRequest {
+  force: boolean;
+  delete_branch: boolean;
+  force_branch: boolean;
+}
+
+export interface RemovePlan {
+  worktree: Worktree;
+  command: string[];
+  branch: BranchPlan;
+  blockers: BenchError[];
+  warnings: string[];
+}
+
+export interface BranchPlan {
+  /** Null when the worktree is detached. */
+  name: string | null;
+  action: "keep" | "delete";
+  /** Whether the default branch contains it. Null when bench didn't check or can't tell. */
+  merged: boolean | null;
+  /** Null when the branch stays. */
+  command: string[] | null;
+}
+
+/** Plans a new worktree. Throws when the request itself makes no sense; the rest goes in `blockers`. */
+export async function planAdd(
+  git: Git,
+  repo: MutableRepo,
+  registered: readonly RegisteredWorktree[],
+  { handle, branch, base: requestedBase, existing }: AddRequest,
+): Promise<AddPlan> {
+  const { location, default_branch } = repo;
+  if (!location.bare) {
+    throw new BenchError("GIT_ERROR", `${location.root} isn't a bare repo, and 'bench wt add' only works with bare repos.`, {
+      hint: "In a normal clone, use 'git worktree add'.",
+    });
+  }
+  if (!isSafeId(handle)) {
+    throw new BenchError("USAGE_ERROR", `'${handle}' ${SAFE_ID_RULE}.`, {
+      hint: "For a branch with other characters, pass a simple name and '--branch <branch>'.",
+    });
+  }
+  await checkBranchName(git, location, branch);
+  if (!existing && requestedBase === undefined && default_branch === null) {
+    throw new BenchError("USAGE_ERROR", "bench doesn't know this repo's default branch, so it can't choose a base.", {
+      hint: "Pass '--base <ref>', or set default_branch in your config.",
+    });
+  }
+  const base = existing ? null : (requestedBase ?? default_branch!);
+  if (base?.startsWith("-")) throw new BenchError("USAGE_ERROR", `'${base}' isn't a valid base.`);
+
+  const blockers: BenchError[] = [];
+  const path = join(worktreeParent(repo), handle);
+  const twin = registered.find((worktree) => worktree.path === path);
+  if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) {
+    blockers.push(new BenchError("WORKTREE_EXISTS", `${path} already exists.`, { hint: "Choose another name." }));
+  } else if (twin !== undefined) {
+    blockers.push(
+      new BenchError("WORKTREE_EXISTS", `git still has a worktree registered at ${path}, but its directory is missing.`, {
+        hint: `Run 'git -C ${location.common_dir} worktree remove ${path}' first.`,
+      }),
+    );
+  }
+
+  const branchOid = await resolveCommit(git, location, `refs/heads/${branch}`);
+  let base_oid: string | null = null;
+  if (existing) {
+    const holder = registered.find((worktree) => worktree.branch === branch);
+    if (branchOid === null) {
+      blockers.push(
+        new BenchError("BRANCH_NOT_FOUND", `There is no local branch '${branch}'.`, {
+          hint: "Leave out '--existing' to create it.",
+        }),
+      );
+    } else if (holder !== undefined) {
+      blockers.push(new BenchError("WORKTREE_EXISTS", `The branch '${branch}' is already checked out in ${holder.path}.`));
+    }
+  } else {
+    if (branchOid !== null) {
+      blockers.push(
+        new BenchError("BRANCH_EXISTS", `The branch '${branch}' already exists.`, {
+          hint: "Pass '--existing' to check it out, or choose another branch.",
+        }),
+      );
+    }
+    base_oid = await resolveCommit(git, location, base!);
+    if (base_oid === null) {
+      blockers.push(
+        new BenchError("BRANCH_NOT_FOUND", `The base '${base}' doesn't exist.`, {
+          hint: `Pass '--base <ref>' with a branch, tag, or commit, such as 'origin/${base}'.`,
+        }),
+      );
+    }
+  }
+
+  const command = existing
+    ? gitCommand(location, "worktree", "add", path, branch)
+    : gitCommand(location, "worktree", "add", "--no-track", "-b", branch, path, base!);
+  return { handle, path, branch, existing, base, base_oid, command, blockers };
+}
+
+/** Plans a removal. Protected branches are refused whatever the request says. */
+export async function planRemove(
+  git: Git,
+  repo: InventoryRepo,
+  target: RegisteredWorktree,
+  request: RemoveRequest,
+): Promise<RemovePlan> {
+  const { location } = repo;
+  const worktree = await inspectWorktree(git, repo, target);
+  const blockers: BenchError[] = [];
+  const warnings: string[] = [];
+
+  if (worktree.is_main) {
+    blockers.push(new BenchError("PROTECTED_REF", `${worktree.path} is the repo itself, not a linked worktree.`));
+  }
+  if (worktree.is_default || worktree.is_protected) {
+    const kind = worktree.is_default ? "the default branch" : "a protected branch";
+    blockers.push(
+      new BenchError("PROTECTED_REF", `'${worktree.branch}' is ${kind}, so bench doesn't remove its worktree.`, {
+        hint: "'--force' doesn't change this.",
+      }),
+    );
+  }
+  if (worktree.locked) {
+    const reason = worktree.lock_reason === undefined ? "" : `: ${worktree.lock_reason}`;
+    blockers.push(
+      new BenchError("GIT_ERROR", `The worktree is locked in git${reason}.`, {
+        hint: `Run 'git -C ${location.common_dir} worktree unlock ${worktree.path}' first.`,
+      }),
+    );
+  }
+  if (worktree.status !== "clean" && !request.force) {
+    const problem =
+      worktree.status === "unknown"
+        ? `might have changes, because bench can't read its status: ${worktree.status_reason}`
+        : "has uncommitted changes or untracked files";
+    blockers.push(
+      new BenchError("DIRTY_WORKTREE", `${worktree.path} ${problem}.`, {
+        hint: "Commit or move what you need. '--force' deletes the rest for good.",
+      }),
+    );
+  }
+  if (worktree.detached && worktree.head_oid !== null && !(await isHeldByRef(git, location, worktree.head_oid))) {
+    warnings.push(
+      `No branch or tag contains ${worktree.head_oid}, the commit checked out in ${worktree.path}. To keep it, run 'git -C ${location.common_dir} branch <name> ${worktree.head_oid}'.`,
+    );
+  }
+
+  const branch: BranchPlan = { name: worktree.branch, action: "keep", merged: null, command: null };
+  if (request.delete_branch && worktree.branch === null) {
+    warnings.push("The worktree has no branch checked out, so there is no branch to delete.");
+  } else if (request.delete_branch && worktree.branch !== null) {
+    branch.action = "delete";
+    branch.command = gitCommand(location, "branch", request.force_branch ? "-D" : "-d", worktree.branch);
+    const { merged, problem } = await checkMerged(git, repo, worktree.branch);
+    branch.merged = merged;
+    if (problem !== undefined && !request.force_branch) {
+      blockers.push(
+        new BenchError("UNMERGED_BRANCH", problem, {
+          hint: "Leave out '--delete-branch' to keep the branch, or pass '--force-branch' to delete it anyway.",
+        }),
+      );
+    }
+  }
+
+  const force = request.force ? ["--force"] : [];
+  return {
+    worktree,
+    command: gitCommand(location, "worktree", "remove", ...force, worktree.path),
+    branch,
+    blockers,
+    warnings,
+  };
+}
+
+/** Runs a planned command. This is the only place that changes a repo. */
+export async function runCommand(git: Git, command: readonly string[], action: string): Promise<BenchError | undefined> {
+  const result = await git(command.slice(1));
+  if (result.ok) return undefined;
+  return new BenchError("GIT_ERROR", `git couldn't ${action}: ${describeGitFailure(result)}.`);
+}
+
+function gitCommand({ common_dir }: RepoLocation, ...args: string[]): string[] {
+  return ["git", "-C", common_dir, ...args];
+}
+
+function read(git: Git, { common_dir }: RepoLocation, ...args: string[]): Promise<GitResult> {
+  return gitRead(git, common_dir, args, { GIT_CEILING_DIRECTORIES: dirname(common_dir) });
+}
+
+async function checkBranchName(git: Git, location: RepoLocation, branch: string): Promise<void> {
+  const result = await read(git, location, "check-ref-format", "--branch", branch);
+  // Git expands shorthands such as '@{-1}'. Only accept a name that means itself.
+  if (!result.ok || result.stdout !== `${branch}\n`) {
+    throw new BenchError("USAGE_ERROR", `'${branch}' isn't a valid branch name.`);
+  }
+}
+
+async function resolveCommit(git: Git, location: RepoLocation, ref: string): Promise<string | null> {
+  const result = await read(git, location, "rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`);
+  const oid = result.stdout.trim();
+  return result.ok && oid !== "" ? oid : null;
+}
+
+async function isAncestor(git: Git, location: RepoLocation, commit: string, of: string): Promise<boolean | null> {
+  const { exitCode } = await read(git, location, "merge-base", "--is-ancestor", commit, of);
+  return exitCode === 0 ? true : exitCode === 1 ? false : null;
+}
+
+async function isHeldByRef(git: Git, location: RepoLocation, commit: string): Promise<boolean> {
+  const result = await read(git, location, "for-each-ref", "--count=1", "--format=%(refname)", "--contains", commit);
+  return result.ok && result.stdout.trim() !== "";
+}
+
+/** Whether a branch is safe to delete, by bench's rule and by git's own. */
+async function checkMerged(
+  git: Git,
+  { location, default_branch }: InventoryRepo,
+  branch: string,
+): Promise<{ merged: boolean | null; problem?: string }> {
+  if (default_branch === null) {
+    return { merged: null, problem: `bench can't tell if '${branch}' is merged, because the default branch is unknown.` };
+  }
+  const ref = `refs/heads/${branch}`;
+  const merged = await isAncestor(git, location, ref, `refs/heads/${default_branch}`);
+  if (merged === null) return { merged, problem: `bench can't tell if '${branch}' is merged into '${default_branch}'.` };
+  if (!merged) return { merged, problem: `'${branch}' has commits that aren't in '${default_branch}'.` };
+
+  // `git branch -d` ignores the default branch: it compares with the upstream, or else with HEAD.
+  // Find out now, not after the worktree is gone.
+  const upstream = (await read(git, location, "for-each-ref", "--format=%(upstream)", ref)).stdout.trim();
+  const reference = upstream !== "" && (await resolveCommit(git, location, upstream)) !== null ? upstream : "HEAD";
+  if (await isAncestor(git, location, ref, reference)) return { merged };
+  return { merged, problem: `'${branch}' is merged into '${default_branch}' but not into ${reference}, so git won't delete it.` };
+}
+
+/** The canonical directory for new worktrees. It must be inside the repo, also after following links. */
+function worktreeParent({ location, worktree_dir }: MutableRepo): string {
+  const parent = canonicalParent(join(location.root, worktree_dir));
+  if (isInside(location.root, parent)) return parent;
+  throw new BenchError("CONFIG_ERROR", `worktree_dir '${worktree_dir}' leads out of ${location.root}, to ${parent}.`, {
+    hint: "Use a directory inside the repo.",
+  });
+}
+
+/** Follows links in the part of the path that exists. */
+function canonicalParent(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(canonicalParent(parent), basename(path));
+  }
+}

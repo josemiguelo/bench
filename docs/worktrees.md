@@ -5,11 +5,13 @@ bench wt list                   # the repo you are in
 bench wt show <name>            # one of its worktrees in full
 bench wt list -R <path|name>    # another repo
 bench wt list --all             # every repo your config names
+bench wt add <name>             # create a worktree
+bench wt remove <name>          # remove one
 ```
 
-These work in any git repo without config: bare repos, normal clones, linked worktrees, and their subdirectories. bench needs git 2.36 or newer.
+`list` and `show` work in any git repo without config: bare repos, normal clones, linked worktrees, and their subdirectories. bench needs git 2.36 or newer.
 
-`<name>` is a worktree's exact directory name or branch. If it matches more than one worktree, bench lists them and exits 1 with `AMBIGUOUS_WORKTREE`.
+`<name>` is a worktree's exact directory name or branch. If it matches more than one worktree, bench lists them and exits 1 with `AMBIGUOUS_WORKTREE`. For `add`, it is the new directory's name.
 
 ## Which repo
 
@@ -26,11 +28,64 @@ If a home can't be read while you work on another repo, bench goes on and prints
 
 ## Read-only
 
-These commands never change a repo:
+`list`, `show`, and every `--plan` never change a repo:
 
 - They never fetch, not even missing objects in a partial clone. `origin/...` is as fresh as your last `git fetch`.
 - They never prune. A worktree whose directory is gone stays registered and shows as `missing`.
 - They take no optional locks, so `git status` doesn't rewrite the index.
+
+## Add a worktree
+
+```sh
+bench wt add fix                                # new branch fix, from the default branch
+bench wt add fix --branch team/fix --base v1.2  # another branch name and base
+bench wt add fix --branch team/fix --existing   # a branch you already have
+bench wt add fix --plan                         # show what would happen
+```
+
+- It works only in bare repos. In a normal clone, use `git worktree add`.
+- The worktree goes in `<repo>/<worktree_dir>/<name>`. `<name>` starts with a letter or digit and uses only letters, digits, `.`, `_`, and `-`.
+- If bench doesn't know the default branch, pass `--base`.
+- A new branch has no upstream, even when the base is `origin/...`.
+- bench never fetches, so the base is as fresh as your last `git fetch`.
+
+Then bench runs your [`post_add` hooks](config.md#hooks) in the new worktree. If one fails, bench exits 1 and the worktree stays.
+
+## Remove a worktree
+
+```sh
+bench wt remove fix                   # keep the branch
+bench wt remove                       # the worktree you are in
+bench wt remove fix --delete-branch   # delete the merged branch too
+bench wt remove fix --plan            # show what would happen
+```
+
+| bench refuses | Unless you pass |
+| --- | --- |
+| The default branch or a [protected](config.md#protected-refs) one | Nothing. There is no way around it |
+| A worktree locked with `git worktree lock` | Nothing. Unlock it first |
+| Changes, untracked files, or an unknown status | `--force`. The files are gone for good |
+| A failing or untrusted [`pre_remove` hook](config.md#hooks) | `--skip-hooks` |
+| With `--delete-branch`: a branch that isn't merged, or bench can't tell | `--force-branch` |
+
+- `--force` never skips hooks, and never deletes an unmerged branch.
+- Ignored files don't count as changes, so they go without `--force`. To keep something such as `.env`, guard it with a `pre_remove` hook.
+- bench checks everything before it removes anything, and again after the hooks.
+- Merged means that the local default branch contains the branch. `git branch -d` must agree: it compares with the branch's upstream, or else with `HEAD`. A squash merge doesn't count.
+- When no branch or tag contains the commit of a detached worktree, bench warns you and prints the commit.
+- After you remove the worktree you are in, your shell is still in the deleted directory. `cd` out of it.
+
+## Locks
+
+While `add` or `remove` works, it locks the repo, so a second bench command fails with `LOCKED` instead of waiting. `--plan` takes no lock. Other tools, such as git itself, don't see the lock.
+
+Locks are in `locks/` in the first of these:
+
+1. `BENCH_STATE_DIR`
+2. `$XDG_STATE_HOME/bench`, when `XDG_STATE_HOME` is an absolute path
+3. `~/.local/state/bench`
+
+If bench is killed, its lock can stay behind. bench never breaks a lock. The error names the file to delete.
 
 ## The table
 

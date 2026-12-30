@@ -54,14 +54,18 @@ export type Worktree = RegisteredWorktree & {
 
 /** Inspects every worktree of a repo, in git's order. Throws GIT_ERROR if the repo can't be read. */
 export async function listWorktrees(git: Git, repo: InventoryRepo): Promise<Worktree[]> {
-  const registered = await readRegistered(git, repo);
+  const registered = await listRegistered(git, repo);
   return inspect(git, repo, registered);
 }
 
 /** Inspects the one worktree whose handle or branch is exactly `name`. */
 export async function showWorktree(git: Git, repo: InventoryRepo, name: string): Promise<Worktree> {
-  const match = findWorktree(await readRegistered(git, repo), name, repo.location.root);
-  const [worktree] = await inspect(git, repo, [match]);
+  const match = findWorktree(await listRegistered(git, repo), name, repo.location.root);
+  return inspectWorktree(git, repo, match);
+}
+
+export async function inspectWorktree(git: Git, repo: InventoryRepo, registered: RegisteredWorktree): Promise<Worktree> {
+  const [worktree] = await inspect(git, repo, [registered]);
   return worktree!;
 }
 
@@ -142,7 +146,8 @@ function canonicalize(path: string): { path: string; exists: boolean } {
   }
 }
 
-async function readRegistered(git: Git, { location }: InventoryRepo): Promise<RegisteredWorktree[]> {
+/** Lists what git has registered, without inspecting it. Throws GIT_ERROR if the repo can't be read. */
+export async function listRegistered(git: Git, { location }: InventoryRepo): Promise<RegisteredWorktree[]> {
   const result = await gitIn(git, location.common_dir, ["worktree", "list", "--porcelain", "-z"]);
   if (!result.ok) {
     throw new BenchError("GIT_ERROR", `bench can't list the worktrees of ${location.root}: ${describeGitFailure(result)}.`);

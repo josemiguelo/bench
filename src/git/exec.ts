@@ -1,4 +1,4 @@
-import type { Env } from "../core/env.ts";
+import { type Env, withoutGitRepo } from "../core/env.ts";
 import { BenchError } from "../core/errors.ts";
 
 export interface GitResult {
@@ -14,24 +14,9 @@ export type Git = (args: readonly string[], extraEnv?: Env) => Promise<GitResult
 
 const MAX_CONCURRENT = 8;
 
-/** Variables that point git at a specific repo. They would override `-C`, for example inside a git hook. */
-const REPO_VARIABLES = [
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_COMMON_DIR",
-  "GIT_DIR",
-  "GIT_GRAFT_FILE",
-  "GIT_INDEX_FILE",
-  "GIT_NAMESPACE",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_PREFIX",
-  "GIT_SHALLOW_FILE",
-  "GIT_WORK_TREE",
-];
-
 /** Creates a git runner. It never uses a shell, never prompts, and runs a few processes at a time. */
 export function createGit(env: Env): Git {
-  const base: Record<string, string | undefined> = { ...env, GIT_TERMINAL_PROMPT: "0" };
-  for (const name of REPO_VARIABLES) delete base[name];
+  const base = { ...withoutGitRepo(env), GIT_TERMINAL_PROMPT: "0" };
 
   let running = 0;
   const waiting: (() => void)[] = [];
@@ -50,9 +35,10 @@ export function createGit(env: Env): Git {
   };
 }
 
-/** Says why a git command failed, from the first line of its stderr. */
+/** Says why a git command failed: the first error in its stderr, or else the first line. */
 export function describeGitFailure({ stderr, exitCode }: GitResult): string {
-  const line = stderr.trim().split("\n", 1)[0]!.replace(/^(fatal|error): /, "");
+  const lines = stderr.trim().split("\n");
+  const line = (lines.find((candidate) => /^(fatal|error): /.test(candidate)) ?? lines[0]!).replace(/^(fatal|error): /, "");
   return line === "" ? `git exited with code ${exitCode}` : line;
 }
 
@@ -64,7 +50,9 @@ async function run(args: readonly string[], env: Env): Promise<GitResult> {
 
 function spawnGit(args: readonly string[], env: Env) {
   try {
-    return Bun.spawn(["git", ...args], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    // Every call passes an absolute -C. Starting at the root keeps git working after bench
+    // removes the directory it was started in.
+    return Bun.spawn(["git", ...args], { cwd: "/", env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   } catch (cause) {
     throw new BenchError("GIT_ERROR", "bench can't run git.", {
       hint: "Install git, and check that it's on your PATH.",

@@ -125,6 +125,8 @@ argv = ["bun", "test"]
 - **In a worktree or a normal clone:** the file in that worktree, committed or not. If it has none, the repo has none.
 - **In a bare repo, or through a home or member name:** the file in `<repo>/<worktree_dir>/<default branch>`. If there is none, the one committed at `HEAD`.
 
+`bench wt add` and `bench wt remove` always use the second rule in a bare repo, and the main worktree's file in a normal clone. The same hooks and protected refs then apply wherever you run them.
+
 For the second case, `worktree_dir` and the default branch come from your global config, then from the repo's `HEAD`. bench can't use `.bench.toml` to find `.bench.toml`.
 
 `bench config show` names a committed file as `<repo>@HEAD:.bench.toml`.
@@ -183,13 +185,38 @@ Each phase takes a list of hooks, in order: `post_add`, `pre_merge`, `pre_remove
 | `timeout_ms` | whole number above 0 | none | Time limit in milliseconds |
 | `fail_closed` | boolean | `true` | Whether a failing hook stops the operation |
 
-bench checks hooks today but doesn't run them yet.
+`bench wt add` runs `post_add` in the new worktree. `bench wt remove` runs `pre_remove` in the worktree before it removes anything. bench checks the merge hooks but doesn't run them yet.
+
+Hooks run one after the other, without a shell and without input. bench shows their output when they are done. The first one that fails stops the rest, unless it has `fail_closed = false`: then bench warns and goes on. A program that is missing or too slow counts as failed. On a timeout, bench also ends what the hook started.
+
+Arguments can contain placeholders:
+
+| Placeholder | Value |
+| --- | --- |
+| `{{worktree}}` | Path of the worktree |
+| `{{main}}` | Path of the worktree that has the default branch |
+| `{{bare_path}}` | The repo's git directory: the bare repo, or `.git` in a normal clone |
+| `{{repo}}` | Name of the repo |
+| `{{branch}}` | Branch of the worktree |
+| `{{handle}}` | Directory name of the worktree |
+
+```toml
+[[hooks.pre_remove]]
+name = "keep-env"
+argv = ["cmp", "{{worktree}}/.env", "{{main}}/.env"]
+```
+
+An unknown placeholder, or one without a value, stops the command before anything happens, even with `fail_closed = false`. For example, `{{main}}` has no value when no worktree has the default branch.
+
+`--skip-hooks` skips all of them. `--plan` shows them with their placeholders filled in.
 
 ### Trust
 
 A `.bench.toml` can name commands, and anyone who can change the repo can change them. bench marks a repo as trusted only when it is inside one of your `trusted_roots`. `~/code` covers `~/code/app`, but not `~/code-other`.
 
-`bench config show` and `--json` report `trusted`. bench doesn't run any configured command yet.
+Hooks from your global config always run. Hooks from a `.bench.toml` run only in a trusted repo. Otherwise bench stops with `UNTRUSTED_HOOK`, and never skips them silently. It also stops when an untrusted `.bench.toml` turns off hooks you set in `[repos.<name>]`.
+
+`bench config show` and `--json` report `trusted`.
 
 ## Homes
 

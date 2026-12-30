@@ -1,6 +1,7 @@
 import { configError, type GlobalConfig, readGlobalConfig } from "../../config/load.ts";
-import { homeDir, resolveConfigDir } from "../../config/paths.ts";
+import { resolveConfigDir } from "../../config/paths.ts";
 import { type ConfigIssue, formatIssue } from "../../core/errors.ts";
+import { homeDir } from "../../core/files.ts";
 import { createGit } from "../../git/exec.ts";
 import { type LoadedHome, loadHomes, type Workspace } from "../../repos/workspace.ts";
 import type { FlagValues } from "../args.ts";

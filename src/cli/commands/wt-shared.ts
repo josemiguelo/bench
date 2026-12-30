@@ -1,0 +1,121 @@
+import type { HookPhase } from "../../config/schema.ts";
+import type { BenchError } from "../../core/errors.ts";
+import type { HookResult, PlannedHook } from "../../core/hooks.ts";
+import { resolveStateDir, withRepoLock } from "../../core/lock.ts";
+import type { RepoLocation } from "../../git/repo.ts";
+import type { RegisteredWorktree } from "../../git/worktrees.ts";
+import { hookValues, planRepoHooks } from "../../repos/hooks.ts";
+import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
+import { locateTarget } from "../../repos/target.ts";
+import type { FlagValues } from "../args.ts";
+import type { CommandInput } from "../command.ts";
+import { type Field, formatArgv } from "../format.ts";
+import type { DocumentedFlags } from "../help.ts";
+import { CONFIG_FLAGS, homeWarnings, type OpenedWorkspace, openWorkspace, REPO_FLAGS } from "./shared.ts";
+
+/** Flags for every command that changes worktrees. */
+export const CHANGE_FLAGS = {
+  "skip-hooks": { type: "boolean", summary: "Don't run your hooks, not even the ones that guard a removal" },
+  plan: { type: "boolean", summary: "Show what would happen, and change nothing" },
+  ...REPO_FLAGS,
+  ...CONFIG_FLAGS,
+} as const satisfies DocumentedFlags;
+
+export type ChangeInput = Pick<CommandInput, "env" | "cwd"> & { flags: FlagValues<typeof CHANGE_FLAGS> };
+
+export interface ChangeTarget {
+  workspace: OpenedWorkspace;
+  location: RepoLocation;
+  repo: ResolvedRepo;
+  /** From the config. */
+  warnings: string[];
+}
+
+export async function openTarget(input: ChangeInput): Promise<ChangeTarget> {
+  const workspace = await openWorkspace(input);
+  const { homes } = workspace;
+  const location = await locateTarget(workspace, homes, input.flags.repo);
+  // Read the settings as if from the repo's root. Otherwise a branch with an old .bench.toml, or
+  // none, could be removed from the inside without the guards that protect it from everywhere else.
+  const fromRoot = { ...location, worktree: location.bare ? null : location.root };
+  const repo = await resolveRepo(workspace, fromRoot, homes);
+  return { workspace, location, repo, warnings: [...homeWarnings(homes), ...repo.warnings] };
+}
+
+/** Holds the repo's lock during `work`. */
+export function lockTarget<T>({ location }: ChangeTarget, { env, cwd }: ChangeInput, work: () => Promise<T>): Promise<T> {
+  return withRepoLock(resolveStateDir(env, cwd), location.common_dir, work);
+}
+
+export interface HookPlan {
+  phase: HookPhase;
+  skipped: boolean;
+  hooks: PlannedHook[];
+  blockers: BenchError[];
+}
+
+/** Plans a phase. With `--skip-hooks` the hooks are still listed, but nothing about them blocks. */
+export function planPhase(
+  { workspace, location, repo }: ChangeTarget,
+  { flags }: ChangeInput,
+  phase: HookPhase,
+  registered: readonly RegisteredWorktree[],
+  worktree: Pick<RegisteredWorktree, "handle" | "path" | "branch">,
+): HookPlan {
+  const values = hookValues(location, repo, registered, worktree);
+  const { hooks, errors } = planRepoHooks(workspace, location, repo, phase, values);
+  const skipped = flags["skip-hooks"];
+  return { phase, skipped, hooks, blockers: skipped ? [] : errors };
+}
+
+/** What every `--plan` reports besides the plan itself. */
+export function describePlan(hooks: HookPlan, blockers: readonly BenchError[]) {
+  return {
+    hooks: hooks.hooks,
+    skip_hooks: hooks.skipped,
+    can_proceed: blockers.length === 0,
+    blockers: blockers.map(({ code, message, hint, details }) => ({
+      code,
+      message,
+      ...(hint !== undefined && { hint }),
+      ...(details !== undefined && { details }),
+    })),
+  };
+}
+
+export function planFields({ phase, skipped, hooks }: HookPlan, blockers: readonly BenchError[]): Field[] {
+  return [
+    [
+      `${phase} hooks${skipped ? " (skipped)" : ""}`,
+      hooks.map(({ name, argv, source, trusted, timeout_ms, fail_closed }) => {
+        const notes = [
+          `from ${source}`,
+          trusted ? "trusted" : "NOT TRUSTED",
+          `fail_closed ${fail_closed}`,
+          ...(timeout_ms === undefined ? [] : [`timeout_ms ${timeout_ms}`]),
+        ];
+        return `${name === undefined ? "" : `${name}: `}${formatArgv(argv)} (${notes.join(", ")})`;
+      }),
+    ],
+    ["can proceed", blockers.length === 0 ? "yes" : "no"],
+    ...(blockers.length === 0
+      ? []
+      : [["blockers", blockers.map(({ code, message }) => `${code}: ${message}`)] satisfies Field]),
+  ];
+}
+
+/** Each hook with its result, and its output below it. */
+export function resultField(phase: HookPhase, results: readonly HookResult[]): Field[] {
+  if (results.length === 0) return [];
+  const lines = results.flatMap(({ name, argv, status, reason, stdout, stderr }) => [
+    `${name ?? formatArgv(argv)}: ${status === "ok" ? "ok" : `failed, ${reason}`}`,
+    ...outputLines(stdout),
+    ...outputLines(stderr),
+  ]);
+  return [[`${phase} hooks`, lines]];
+}
+
+function outputLines(output: string): string[] {
+  const text = output.trimEnd();
+  return text === "" ? [] : text.split("\n").map((line) => `  | ${line}`);
+}

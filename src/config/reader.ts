@@ -1,16 +1,9 @@
 import { isAbsolute, resolve } from "node:path";
-import { expandTilde } from "./paths.ts";
+import { expandTilde } from "../core/files.ts";
+import { isSafeId, SAFE_ID_RULE } from "../core/names.ts";
 
 export type Table = Record<string, unknown>;
 export type Report = (field: string, message: string) => void;
-
-const SAFE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
-const SAFE_ID_RULE =
-  "isn't a valid name: names start with a letter or digit and use only letters, digits, '.', '_', and '-'";
-
-export function isSafeId(id: string): boolean {
-  return SAFE_ID.test(id);
-}
 
 /**
  * Reads typed fields from a TOML table. Each getter returns undefined for a missing field, and

@@ -9,7 +9,7 @@ import { formatBlock, formatTable, plural } from "../format.ts";
 import { CONFIG_FLAGS, homeWarnings, type OpenedWorkspace, openWorkspace, REPO_FLAGS } from "./shared.ts";
 
 /** What `wt` commands report about a repo. */
-type RepoSummary = Pick<
+export type RepoSummary = Pick<
   ResolvedRepo,
   "name" | "path" | "bare" | "trusted" | "bench_file" | "default_branch" | "default_branch_source"
 >;
@@ -105,7 +105,7 @@ async function listAll(workspace: OpenedWorkspace) {
 }
 
 /** The repo can itself be a home, and then both report the same problem. */
-function withoutRepeats(warnings: readonly string[]): string[] {
+export function withoutRepeats(warnings: readonly string[]): string[] {
   return [...new Set(warnings)];
 }
 
@@ -120,7 +120,7 @@ async function capture<T extends object>({ name, path }: KnownRepo, read: () => 
   }
 }
 
-function summarize(repo: ResolvedRepo): RepoSummary {
+export function summarize(repo: ResolvedRepo): RepoSummary {
   const { name, path, bare, trusted, bench_file, default_branch, default_branch_source } = repo;
   return { name, path, bare, trusted, bench_file, default_branch, default_branch_source };
 }
@@ -145,7 +145,7 @@ function formatRepo(repo: ListedRepo | FailedRepo): string {
   return `${intro}\n${formatTable([["NAME", "BRANCH", "STATUS", versus, "FLAGS", "PATH"], ...rows], "  ")}`;
 }
 
-function formatDefaultBranch(repo: RepoSummary): string {
+export function formatDefaultBranch(repo: RepoSummary): string {
   if (repo.default_branch === null) return "unknown";
   const source = { config: "global config", repo: repo.bench_file, unknown: "unknown" } as Record<string, string | null>;
   return `${repo.default_branch} (from ${source[repo.default_branch_source] ?? repo.default_branch_source})`;

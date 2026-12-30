@@ -1,5 +1,20 @@
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import type { Env } from "./env.ts";
+
+/** The user's home directory, or undefined when HOME is unset or not absolute. */
+export function homeDir(env: Env): string | undefined {
+  return env.HOME !== undefined && isAbsolute(env.HOME) ? env.HOME : undefined;
+}
+
+/**
+ * Expands a leading `~` or `~/`. Anything else, including `~user`, comes back unchanged.
+ * Returns undefined when the path needs a home directory and there is none.
+ */
+export function expandTilde(path: string, home: string | undefined): string | undefined {
+  if (path !== "~" && !path.startsWith("~/")) return path;
+  return home === undefined ? undefined : join(home, path.slice(1));
+}
 
 /** Resolves symlinks when the path exists. Otherwise only cleans it up. */
 export function canonicalPath(path: string): string {

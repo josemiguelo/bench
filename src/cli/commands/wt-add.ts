@@ -1,0 +1,92 @@
+import { BenchError } from "../../core/errors.ts";
+import { type HookRun, runHooks } from "../../core/hooks.ts";
+import { type AddPlan, planAdd, runCommand } from "../../git/mutate.ts";
+import { inspectWorktree, listRegistered } from "../../git/worktrees.ts";
+import { type CommandResult, defineCommand } from "../command.ts";
+import { formatArgv, formatBlock } from "../format.ts";
+import { summarize, withoutRepeats } from "./wt.ts";
+import {
+  CHANGE_FLAGS,
+  type ChangeTarget,
+  describePlan,
+  type HookPlan,
+  lockTarget,
+  openTarget,
+  planFields,
+  planPhase,
+  resultField,
+} from "./wt-shared.ts";
+
+export const wtAdd = defineCommand({
+  flags: {
+    branch: { type: "value", valueName: "branch", summary: "Branch to create or check out (default: <name>)" },
+    base: { type: "value", valueName: "ref", summary: "Start the new branch here (default: the default branch)" },
+    existing: { type: "boolean", summary: "Check out a branch that already exists" },
+    ...CHANGE_FLAGS,
+  },
+  args: [{ name: "name", required: true }],
+  async run(input): Promise<CommandResult> {
+    const { flags, args, env } = input;
+    if (flags.existing && flags.base !== undefined) {
+      throw new BenchError("USAGE_ERROR", "You can't use '--base' with '--existing'.", {
+        hint: "An existing branch already has its commits. Leave out one of them.",
+      });
+    }
+    const target = await openTarget(input);
+    const { workspace, location, repo, warnings } = target;
+    const { git } = workspace;
+
+    const prepare = async () => {
+      const registered = await listRegistered(git, { ...repo, location });
+      const request = { handle: args.name, branch: flags.branch ?? args.name, base: flags.base, existing: flags.existing };
+      const plan = await planAdd(git, { ...repo, location }, registered, request);
+      const hooks = planPhase(target, input, "post_add", registered, plan);
+      return { plan, hooks, blockers: [...plan.blockers, ...hooks.blockers] };
+    };
+
+    if (flags.plan) {
+      const { plan, hooks, blockers } = await prepare();
+      return { ...reportPlan(target, plan, hooks, blockers), warnings: withoutRepeats(warnings) };
+    }
+
+    return lockTarget(target, input, async () => {
+      const { plan, hooks, blockers } = await prepare();
+      if (blockers[0] !== undefined) throw blockers[0];
+
+      const failure = await runCommand(git, plan.command, "create the worktree");
+      const created = (await listRegistered(git, { ...repo, location })).find(({ path }) => path === plan.path);
+      if (created === undefined) throw failure ?? new BenchError("GIT_ERROR", `git didn't register ${plan.path}.`);
+
+      // Git can also fail after creating the worktree, for example in its own post-checkout hook.
+      const run: HookRun =
+        failure !== undefined || hooks.skipped
+          ? { results: [], warnings: [], error: failure }
+          : await runHooks(hooks.hooks, plan.path, env);
+      const worktree = await inspectWorktree(git, { ...repo, location }, created);
+      return {
+        data: { repo: summarize(repo), created: true, worktree, hooks: run.results },
+        human: formatBlock(`Created worktree '${plan.handle}' in ${repo.name}`, [
+          ["path", plan.path],
+          ["branch", plan.existing ? plan.branch : `${plan.branch} (new, from ${plan.base})`],
+          ...resultField("post_add", run.results),
+        ]),
+        error: run.error,
+        warnings: withoutRepeats([...warnings, ...run.warnings]),
+      };
+    });
+  },
+});
+
+function reportPlan({ repo }: ChangeTarget, plan: AddPlan, hooks: HookPlan, blockers: BenchError[]) {
+  const { blockers: _, command, ...worktree } = plan;
+  return {
+    data: { repo: summarize(repo), plan: true, worktree, commands: [command], ...describePlan(hooks, blockers) },
+    human: formatBlock(`Plan: add worktree '${plan.handle}' to ${repo.name}`, [
+      ["path", plan.path],
+      ["branch", `${plan.branch} (${plan.existing ? "existing" : "new"})`],
+      ...(plan.base === null ? [] : [["base", `${plan.base} (${plan.base_oid ?? "not found"})`] as const]),
+      ["commands", [formatArgv(command)]],
+      ...planFields(hooks, blockers),
+    ]),
+  };
+}

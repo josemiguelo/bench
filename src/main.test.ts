@@ -5,6 +5,7 @@ import pkg from "../package.json" with { type: "json" };
 import { COMMANDS } from "./cli/commands/index.ts";
 import { COMMAND_GROUPS } from "./cli/help.ts";
 import type { Env } from "./core/env.ts";
+import { lockPath, withRepoLock } from "./core/lock.ts";
 import { BenchError, toBenchError } from "./core/errors.ts";
 import { runCli } from "./main.ts";
 import { GIT_ENV, git, makeScratch, RepoFixture, snapshot, writeFiles } from "./testing/git-fixture.ts";
@@ -76,7 +77,8 @@ const INVALID = writeConfig("invalid", {
 const MISSING = join(scratch, "missing");
 
 /** Keeps tests away from the real config. */
-const ENV = { ...GIT_ENV, HOME: scratch, BENCH_CONFIG_DIR: MISSING };
+const STATE = join(scratch, "state");
+const ENV = { ...GIT_ENV, HOME: scratch, BENCH_CONFIG_DIR: MISSING, BENCH_STATE_DIR: STATE };
 
 async function run(...argv: string[]) {
   return runIn(scratch, ENV, ...argv);
@@ -130,7 +132,7 @@ describe("help and version", () => {
   );
 
   test("shows the group's help for a command", async () => {
-    const { exitCode, stdout } = await run("wt", "add", "--help");
+    const { exitCode, stdout } = await run("wt", "merge", "--help");
     expect(exitCode).toBe(0);
     expect(stdout).toContain("Usage: bench wt <command>");
   });
@@ -174,7 +176,7 @@ describe("--json", () => {
     [["--bogus", "--json"], "bench", "UNKNOWN_FLAG", 2],
     [["--json", "nope"], "bench", "UNKNOWN_COMMAND", 2],
     [["wt", "nope", "--json"], "wt", "UNKNOWN_COMMAND", 2],
-    [["wt", "add", "--bogus", "--json"], "wt add", "UNKNOWN_FLAG", 2],
+    [["wt", "merge", "--bogus", "--json"], "wt merge", "UNKNOWN_FLAG", 2],
     [["wt", "--json"], "wt", "USAGE_ERROR", 2],
     [["--help=yes", "--json"], "bench", "UNEXPECTED_FLAG_VALUE", 2],
     [["session", "add-repo", "--json"], "session add-repo", "NOT_IMPLEMENTED", 1],
@@ -186,7 +188,7 @@ describe("--json", () => {
   });
 
   test("leaves out hint when there is none", async () => {
-    const { stdout } = await run("wt", "add", "--json");
+    const { stdout } = await run("wt", "merge", "--json");
     expect(Object.keys(JSON.parse(stdout).error)).toEqual(["code", "message"]);
   });
 
@@ -400,7 +402,7 @@ Repos:
     [["config", "show", "--", "extra"], "USAGE_ERROR"],
     [["config", "show", "--config-dir"], "MISSING_FLAG_VALUE"],
     [["--config-dir", "x", "config", "show"], "UNKNOWN_FLAG"],
-    [["wt", "add", "--config-dir", "x"], "UNKNOWN_FLAG"],
+    [["wt", "merge", "--config-dir", "x"], "UNKNOWN_FLAG"],
   ])("exits 2 for %j", async (argv, code) => {
     const { exitCode, stdout } = await run("--json", ...argv);
     expect(exitCode).toBe(2);
@@ -697,11 +699,428 @@ describe("wt", () => {
   });
 });
 
+describe("wt add", () => {
+  let count = 0;
+  const newRepo = () => new RepoFixture(join(scratch, `add-${++count}`));
+  /** Runs `wt add` in a repo and parses the JSON. */
+  const add = async (repo: RepoFixture, ...argv: string[]) => {
+    const { exitCode, stdout, stderr } = await runIn(repo.path, ENV, "wt", "add", ...argv, "--json");
+    expect(stderr).toBe("");
+    return { exitCode, ...JSON.parse(stdout) };
+  };
+  const hookConfig = (repo: RepoFixture, hooks: string) =>
+    writeConfig(`${repo.path.split("/").pop()}-config`, { "config.toml": `[repos.app]\npath = "${repo.path}"\n${hooks}` });
+
+  test("creates a branch and worktree from the default branch, without any config", async () => {
+    const repo = newRepo();
+    const { exitCode, stdout } = await runIn(repo.worktree("main"), ENV, "wt", "add", "feature");
+    expect(exitCode).toBe(0);
+    expect(stdout).toBe(
+      `Created worktree 'feature' in ${repo.path.split("/").pop()}\n  path: ${repo.worktree("feature")}\n  branch: feature (new, from main)\n`,
+    );
+    expect(git(repo.worktree("feature"), "rev-parse", "--abbrev-ref", "HEAD")).toBe("feature");
+    expect(git(repo.path, "rev-parse", "feature")).toBe(git(repo.path, "rev-parse", "main"));
+    expect(readdirSync(join(STATE, "locks"))).toEqual([]);
+  });
+
+  test("accepts --branch with slashes, --base, and --existing", async () => {
+    const repo = newRepo();
+    const root = git(repo.path, "rev-parse", "main~1");
+    const created = await add(repo, "fix", "--branch", "team/fix", "--base", "main~1");
+    expect(created).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      data: { created: true, worktree: { handle: "fix", branch: "team/fix", head_oid: root, status: "clean" }, hooks: [] },
+    });
+    git(repo.path, "branch", "ready", "main");
+    expect((await add(repo, "again", "--existing", "--branch", "ready")).data.worktree.branch).toBe("ready");
+  });
+
+  test("--plan changes nothing, not even the state directory", async () => {
+    const repo = newRepo();
+    const config = hookConfig(repo, 'hooks.post_add = [{ name = "setup", argv = ["touch", "{{worktree}}/x", "{{main}}"] }]');
+    const env = { ...ENV, BENCH_STATE_DIR: join(scratch, "never") };
+    const before = snapshot(repo.path);
+    const human = await runIn(repo.path, env, "wt", "add", "new", "--plan", "--config-dir", config);
+    const path = repo.worktree("new");
+    expect(human).toEqual({
+      exitCode: 0,
+      stderr: "",
+      stdout: `Plan: add worktree 'new' to app
+  path: ${path}
+  branch: new (new)
+  base: main (${git(repo.path, "rev-parse", "main")})
+  commands:
+    ["git", "-C", "${repo.path}", "worktree", "add", "--no-track", "-b", "new", "${path}", "main"]
+  post_add hooks:
+    setup: ["touch", "${path}/x", "${repo.worktree("main")}"] (from ${config}/config.toml, trusted, fail_closed true)
+  can proceed: yes
+`,
+    });
+    const blocked = await runIn(repo.path, env, "wt", "add", "main", "--base", "nope", "--plan", "--json");
+    expect(blocked.exitCode).toBe(0);
+    const { data } = JSON.parse(blocked.stdout);
+    expect(data.can_proceed).toBe(false);
+    expect(data.blockers.map(({ code }: { code: string }) => code)).toEqual([
+      "WORKTREE_EXISTS",
+      "BRANCH_EXISTS",
+      "BRANCH_NOT_FOUND",
+    ]);
+    expect(snapshot(repo.path)).toEqual(before);
+    expect(existsSync(env.BENCH_STATE_DIR)).toBe(false);
+  });
+
+  test("runs post_add hooks in the new worktree, unless skipped", async () => {
+    const repo = newRepo();
+    const config = hookConfig(repo, `hooks.post_add = [{ argv = ["sh", "-c", 'pwd; echo "$1" > made', "sh", "{{branch}} {{handle}} {{repo}}"] }]`);
+    const { data } = await add(repo, "one", "--branch", "b/one", "--config-dir", config);
+    expect(data.hooks).toMatchObject([{ status: "ok", exit_code: 0, stdout: `${repo.worktree("one")}\n` }]);
+    expect(await Bun.file(join(repo.worktree("one"), "made")).text()).toBe("b/one one app\n");
+    const skipped = await add(repo, "two", "--skip-hooks", "--config-dir", config);
+    expect(skipped.data.hooks).toEqual([]);
+    expect(existsSync(join(repo.worktree("two"), "made"))).toBe(false);
+  });
+
+  test("a failing post_add hook exits 1 and reports the worktree it leaves", async () => {
+    const repo = newRepo();
+    const config = hookConfig(repo, 'hooks.post_add = [{ name = "setup", argv = ["sh", "-c", "echo out; echo err >&2; exit 4"] }]');
+    const result = await add(repo, "one", "--config-dir", config);
+    expect(result).toMatchObject({
+      exitCode: 1,
+      ok: false,
+      data: {
+        created: true,
+        worktree: { handle: "one", exists: true },
+        hooks: [{ name: "setup", status: "failed", exit_code: 4, stdout: "out\n", stderr: "err\n" }],
+      },
+      error: { code: "HOOK_FAILED", message: "The post_add hook 'setup' failed: it exited with code 4." },
+    });
+    const human = await runIn(repo.path, ENV, "wt", "add", "two", "--config-dir", config);
+    expect(human.stdout).toContain("    setup: failed, it exited with code 4\n      | out\n      | err\n");
+    expect(human.stderr).toStartWith("error: The post_add hook 'setup' failed");
+  });
+
+  test("a hook with fail_closed = false only warns, also on a timeout", async () => {
+    const repo = newRepo();
+    const config = hookConfig(repo, 'hooks.post_add = [{ argv = ["sleep", "10"], timeout_ms = 50, fail_closed = false }]');
+    const result = await add(repo, "one", "--config-dir", config);
+    expect(result).toMatchObject({
+      ok: true,
+      warnings: ["The post_add hook failed: it took longer than 50 ms."],
+      data: { hooks: [{ status: "failed", exit_code: null }] },
+    });
+  });
+
+  test("an untrusted hook stops the add before anything happens", async () => {
+    const repo = newRepo();
+    writeFiles(repo.worktree("main"), { ".bench.toml": 'hooks.post_add = [{ argv = ["touch", "ran"], fail_closed = false }]' });
+    const before = snapshot(repo.path);
+    const refused = await add(repo, "one");
+    expect(refused).toMatchObject({ exitCode: 1, error: { code: "UNTRUSTED_HOOK" } });
+    expect(refused).not.toHaveProperty("data");
+    const plan = await add(repo, "one", "--plan");
+    expect(plan.data).toMatchObject({ can_proceed: false, hooks: [{ trusted: false }], blockers: [{ code: "UNTRUSTED_HOOK" }] });
+    expect(snapshot(repo.path)).toEqual(before);
+
+    const trusting = writeConfig("trusting", { "config.toml": 'trusted_roots = ["~"]' });
+    expect((await add(repo, "one", "--config-dir", trusting)).ok).toBe(true);
+    expect(existsSync(join(repo.worktree("one"), "ran"))).toBe(true);
+    expect((await add(repo, "two", "--skip-hooks")).ok).toBe(true);
+  });
+
+  test("refuses a normal clone and a busy repo", async () => {
+    const clone = join(scratch, "add-clone");
+    git(scratch, "init", "--quiet", clone);
+    const refused = await runIn(clone, ENV, "wt", "add", "x");
+    expect(refused).toMatchObject({ exitCode: 1, stdout: "" });
+    expect(refused.stderr).toContain("isn't a bare repo");
+
+    const repo = newRepo();
+    await withRepoLock(STATE, repo.path, async () => {
+      expect(await add(repo, "one")).toMatchObject({ exitCode: 1, error: { code: "LOCKED" } });
+      expect((await add(repo, "one", "--plan")).ok).toBe(true);
+    });
+    expect((await add(repo, "one")).ok).toBe(true);
+  });
+
+  test.each([
+    [["a/b"], "USAGE_ERROR", 2],
+    [[".."], "USAGE_ERROR", 2],
+    [["x", "--branch", "a..b"], "USAGE_ERROR", 2],
+    [["x", "--branch", "@{-1}"], "USAGE_ERROR", 2],
+    [["x", "--existing", "--base", "main"], "USAGE_ERROR", 2],
+    [["x", "--base=-f"], "USAGE_ERROR", 2],
+    [[], "USAGE_ERROR", 2],
+    [["main"], "WORKTREE_EXISTS", 1],
+    [["x", "--branch", "main"], "BRANCH_EXISTS", 1],
+    [["x", "--base", "nope"], "BRANCH_NOT_FOUND", 1],
+    [["x", "--existing"], "BRANCH_NOT_FOUND", 1],
+    [["x", "--existing", "--branch", "main"], "WORKTREE_EXISTS", 1],
+  ])("%j fails with %s", async (argv, code, expectedExit) => {
+    const repo = newRepo();
+    const before = snapshot(repo.path);
+    expect(await add(repo, ...argv)).toMatchObject({ exitCode: expectedExit, error: { code } });
+    expect(snapshot(repo.path)).toEqual(before);
+  });
+});
+
+describe("wt remove", () => {
+  let count = 0;
+  /** A repo with a clean, merged worktree `feature`. */
+  const newRepo = () => {
+    const repo = new RepoFixture(join(scratch, `remove-${++count}`));
+    repo.add("feature", "main");
+    return repo;
+  };
+  const removeIn = async (cwd: string, ...argv: string[]) => {
+    const { exitCode, stdout, stderr } = await runIn(cwd, ENV, "wt", "remove", ...argv, "--json");
+    expect(stderr).toBe("");
+    return { exitCode, ...JSON.parse(stdout) };
+  };
+  const remove = (repo: RepoFixture, ...argv: string[]) => removeIn(repo.path, ...argv);
+  const branches = (repo: RepoFixture) => git(repo.path, "branch", "--format=%(refname:short)").split("\n");
+  const guard = (repo: RepoFixture, argv: string[], extra = "") =>
+    writeConfig(`${repo.path.split("/").pop()}-guard`, {
+      "config.toml": `[repos.app]\npath = "${repo.path}"\nhooks.pre_remove = [{ name = "guard", argv = ${JSON.stringify(argv)}${extra} }]`,
+    });
+
+  test("removes a clean worktree and keeps its branch", async () => {
+    const repo = newRepo();
+    const { exitCode, stdout } = await runIn(repo.path, ENV, "wt", "remove", "feature");
+    expect(exitCode).toBe(0);
+    expect(stdout).toBe(
+      `Removed worktree 'feature' from ${repo.path.split("/").pop()}\n  path: ${repo.worktree("feature")}\n  branch: feature (kept)\n`,
+    );
+    expect(existsSync(repo.worktree("feature"))).toBe(false);
+    expect(branches(repo)).toEqual(["feature", "main"]);
+  });
+
+  test("without a name, removes the worktree it runs in", async () => {
+    const repo = newRepo();
+    writeFiles(repo.worktree("feature"), { "deep/tracked.txt": "" });
+    git(repo.worktree("feature"), "add", ".");
+    git(repo.worktree("feature"), "commit", "--quiet", "-m", "deep");
+    const result = spawnBench(join(repo.worktree("feature"), "deep"), "wt", "remove", "--delete-branch", "--force-branch", "--json");
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString()).data).toMatchObject({ removed: true, branch: { name: "feature", deleted: true } });
+    expect(existsSync(repo.worktree("feature"))).toBe(false);
+    expect(branches(repo)).toEqual(["main"]);
+  });
+
+  test("without a name, refuses a bare root and a normal clone", async () => {
+    const clone = join(scratch, "remove-clone");
+    git(scratch, "clone", "--quiet", newRepo().path, clone);
+    for (const cwd of [newRepo().path, clone]) {
+      const result = await removeIn(cwd);
+      expect(result).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR", message: expect.stringContaining("<name>") } });
+    }
+    expect((await removeIn(clone, "main", "--force")).error.code).toBe("PROTECTED_REF");
+    expect(existsSync(clone)).toBe(true);
+  });
+
+  test("never removes the default or a protected branch, not even with --force", async () => {
+    const repo = newRepo();
+    writeFiles(repo.worktree("main"), { ".bench.toml": 'protected_refs = ["feature"]' });
+    const before = snapshot(repo.path);
+    for (const name of ["main", "feature"]) {
+      const argv = [name, "--force", "--delete-branch", "--force-branch", "--skip-hooks"];
+      expect(await remove(repo, ...argv)).toMatchObject({ exitCode: 1, error: { code: "PROTECTED_REF" } });
+      expect((await remove(repo, ...argv, "--plan")).data.can_proceed).toBe(false);
+    }
+    expect((await removeIn(repo.worktree("main"), "--force")).error.code).toBe("PROTECTED_REF");
+    expect(snapshot(repo.path)).toEqual(before);
+  });
+
+  test("refuses a dirty or unknown worktree without --force", async () => {
+    const repo = newRepo();
+    writeFiles(repo.worktree("feature"), { "untracked.txt": "" });
+    rmSync(repo.add("gone", "main"), { recursive: true });
+    for (const name of ["feature", "gone"]) {
+      expect(await remove(repo, name)).toMatchObject({ exitCode: 1, error: { code: "DIRTY_WORKTREE" } });
+    }
+    expect(existsSync(join(repo.worktree("feature"), "untracked.txt"))).toBe(true);
+    for (const name of ["feature", "gone"]) {
+      expect(await remove(repo, name, "--force")).toMatchObject({ exitCode: 0, data: { removed: true } });
+    }
+    expect(git(repo.path, "worktree", "list").split("\n")).toHaveLength(2);
+  });
+
+  test("a failing guard keeps the worktree, and --skip-hooks is the only way around it", async () => {
+    const repo = newRepo();
+    const config = guard(repo, ["sh", "-c", 'echo "checked $1 $2"; exit 1', "sh", "{{worktree}}", "{{main}}"]);
+    const before = snapshot(repo.path);
+    for (const extra of [[], ["--force"]]) {
+      expect(await remove(repo, "feature", "--config-dir", config, ...extra)).toMatchObject({
+        exitCode: 1,
+        ok: false,
+        data: {
+          removed: false,
+          hooks: [{ name: "guard", status: "failed", stdout: `checked ${repo.worktree("feature")} ${repo.worktree("main")}\n` }],
+        },
+        error: { code: "HOOK_FAILED" },
+      });
+    }
+    const human = await runIn(repo.path, ENV, "wt", "remove", "feature", "--config-dir", config);
+    expect(human.stdout).toStartWith("Kept worktree 'feature'\n");
+    expect(snapshot(repo.path)).toEqual(before);
+    expect((await remove(repo, "feature", "--config-dir", config, "--skip-hooks")).data).toMatchObject({ removed: true, hooks: [] });
+  });
+
+  test.each([
+    ["a missing program", ["bench-no-such-program"], "HOOK_FAILED"],
+    ["an unknown placeholder", ["true", "{{nope}}"], "CONFIG_ERROR"],
+  ])("a guard with %s keeps the worktree", async (_, argv, code) => {
+    const repo = newRepo();
+    const config = guard(repo, argv);
+    expect(await remove(repo, "feature", "--config-dir", config)).toMatchObject({ exitCode: 1, error: { code } });
+    expect(existsSync(repo.worktree("feature"))).toBe(true);
+  });
+
+  test("a guard that needs {{main}} fails when no worktree has the default branch", async () => {
+    const repo = newRepo();
+    git(repo.path, "worktree", "remove", repo.worktree("main"));
+    const config = guard(repo, ["true", "{{main}}"], ", fail_closed = false");
+    expect(await remove(repo, "feature", "--config-dir", config)).toMatchObject({
+      exitCode: 1,
+      error: { code: "HOOK_FAILED", message: expect.stringContaining("needs {{main}}") },
+    });
+    expect(existsSync(repo.worktree("feature"))).toBe(true);
+  });
+
+  test("checks again after the guard, which can change the worktree", async () => {
+    const repo = newRepo();
+    const config = guard(repo, ["touch", "left-behind"]);
+    expect(await remove(repo, "feature", "--config-dir", config)).toMatchObject({
+      exitCode: 1,
+      data: { removed: false, hooks: [{ status: "ok" }] },
+      error: { code: "DIRTY_WORKTREE" },
+    });
+    expect(existsSync(join(repo.worktree("feature"), "left-behind"))).toBe(true);
+  });
+
+  test("an untrusted .bench.toml can't run a guard, or turn yours off", async () => {
+    const repo = newRepo();
+    const bench = (text: string) => writeFiles(repo.worktree("main"), { ".bench.toml": text });
+    bench('hooks.pre_remove = [{ argv = ["true"] }]');
+    expect(await remove(repo, "feature")).toMatchObject({ exitCode: 1, error: { code: "UNTRUSTED_HOOK" } });
+    bench("[hooks]\npre_remove = []");
+    const config = guard(repo, ["false"]);
+    expect((await remove(repo, "feature", "--config-dir", config)).error.code).toBe("UNTRUSTED_HOOK");
+    expect(existsSync(repo.worktree("feature"))).toBe(true);
+    expect((await remove(repo, "feature")).ok).toBe(true);
+  });
+
+  test("the same guards apply inside the worktree as from the repo's root", async () => {
+    const repo = newRepo();
+    repo.add("release", "main");
+    const trusting = writeConfig("trusting-guards", { "config.toml": 'trusted_roots = ["~"]' });
+    writeFiles(repo.worktree("main"), {
+      ".bench.toml": 'protected_refs = ["release"]\nhooks.pre_remove = [{ argv = ["false"] }]',
+    });
+    // Neither branch has a .bench.toml of its own.
+    for (const [name, code] of [["feature", "HOOK_FAILED"], ["release", "PROTECTED_REF"]] as const) {
+      const inside = await removeIn(repo.worktree(name), "--config-dir", trusting);
+      expect(inside).toMatchObject({ exitCode: 1, error: { code } });
+      expect((await remove(repo, name, "--config-dir", trusting)).error.code).toBe(code);
+      expect(existsSync(repo.worktree(name))).toBe(true);
+    }
+  });
+
+  test("--delete-branch deletes a merged branch, and refuses an unmerged one before removing anything", async () => {
+    const repo = newRepo();
+    expect((await remove(repo, "feature", "--delete-branch")).data).toMatchObject({ removed: true, branch: { deleted: true } });
+    repo.add("open", "main");
+    repo.commit("open", "work.txt");
+    const refused = await remove(repo, "open", "--delete-branch");
+    expect(refused).toMatchObject({ exitCode: 1, error: { code: "UNMERGED_BRANCH" } });
+    expect(existsSync(repo.worktree("open"))).toBe(true);
+    expect((await remove(repo, "open", "--delete-branch", "--force-branch")).data.branch.deleted).toBe(true);
+    expect(branches(repo)).toEqual(["main"]);
+  });
+
+  test("reports the removal when only deleting the branch fails", async () => {
+    const repo = newRepo();
+    // A leftover lock makes git refuse to change the ref.
+    writeFiles(repo.path, { "refs/heads/feature.lock": "" });
+    const result = await remove(repo, "feature", "--delete-branch");
+    expect(result).toMatchObject({
+      exitCode: 1,
+      ok: false,
+      data: { removed: true, branch: { name: "feature", deleted: false } },
+      error: { code: "GIT_ERROR", message: expect.stringContaining("delete the branch 'feature'") },
+    });
+    expect(existsSync(repo.worktree("feature"))).toBe(false);
+  });
+
+  test("warns about commits only a detached worktree has", async () => {
+    const repo = newRepo();
+    git(repo.worktree("feature"), "checkout", "--quiet", "--detach");
+    const commit = repo.commit("feature", "loose.txt");
+    const { ok, warnings, data } = await remove(repo, "feature", "--delete-branch");
+    expect(ok).toBe(true);
+    expect(data.branch).toEqual({ name: null, deleted: false });
+    expect(warnings).toEqual([expect.stringContaining(commit), expect.stringContaining("no branch to delete")]);
+  });
+
+  test("--plan changes nothing", async () => {
+    const repo = newRepo();
+    utimesSync(join(repo.worktree("feature"), "tracked.txt"), 1, 1);
+    const config = guard(repo, ["sh", "-c", "touch /should-not-run", "{{worktree}}"]);
+    const env = { ...ENV, BENCH_STATE_DIR: join(scratch, "never") };
+    const before = snapshot(repo.path);
+    const { exitCode, stdout } = await runIn(repo.path, env, "wt", "remove", "feature", "--plan", "--delete-branch", "--config-dir", config);
+    const path = repo.worktree("feature");
+    expect(exitCode).toBe(0);
+    expect(stdout).toBe(`Plan: remove worktree 'feature' from app
+  path: ${path}
+  status: clean
+  branch: feature (delete, merged)
+  commands:
+    ["git", "-C", "${repo.path}", "worktree", "remove", "${path}"]
+    ["git", "-C", "${repo.path}", "branch", "-d", "feature"]
+  pre_remove hooks:
+    guard: ["sh", "-c", "touch /should-not-run", "${path}"] (from ${config}/config.toml, trusted, fail_closed true)
+  can proceed: yes
+`);
+    expect(snapshot(repo.path)).toEqual(before);
+    expect(existsSync(env.BENCH_STATE_DIR)).toBe(false);
+  });
+
+  test("refuses a repo another command is changing, and usage mistakes", async () => {
+    const repo = newRepo();
+    await withRepoLock(STATE, repo.path, async () => {
+      expect(await remove(repo, "feature")).toMatchObject({ exitCode: 1, error: { code: "LOCKED" } });
+    });
+    expect(await remove(repo, "feature", "--force-branch")).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    expect(await remove(repo, "nope")).toMatchObject({ exitCode: 1, error: { code: "WORKTREE_NOT_FOUND" } });
+    expect(existsSync(repo.worktree("feature"))).toBe(true);
+  });
+
+  test("a signal stops the guard, releases the lock, and keeps the worktree", async () => {
+    const repo = newRepo();
+    const marker = join(scratch, `marker-${count}`);
+    const config = guard(repo, ["sh", "-c", `touch ${marker}; sleep 30; touch ${marker}-late`]);
+    const child = Bun.spawn([...benchCommand(), "wt", "remove", "feature", "--config-dir", config], {
+      cwd: repo.path,
+      env: ENV,
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    while (!existsSync(marker)) await Bun.sleep(10);
+    expect(existsSync(lockPath(STATE, repo.path))).toBe(true);
+    child.kill("SIGTERM");
+    await child.exited;
+    expect(child.signalCode).toBe("SIGTERM");
+    expect(existsSync(lockPath(STATE, repo.path))).toBe(false);
+    expect(existsSync(repo.worktree("feature"))).toBe(true);
+  });
+});
+
 describe("smoke", () => {
   test.each([
     [["--version", "--json"], 0, { ok: true, data: { version: pkg.version } }],
     [["--bogus", "--json"], 2, { ok: false, error: { code: "UNKNOWN_FLAG" } }],
-    [["wt", "add", "--json"], 1, { ok: false, error: { code: "NOT_IMPLEMENTED" } }],
+    [["wt", "merge", "--json"], 1, { ok: false, error: { code: "NOT_IMPLEMENTED" } }],
     [["config", "show", "--config-dir", VALID, "--json"], 0, { ok: true, data: { homes: [{ id: "hq" }] } }],
     [["config", "validate", "--config-dir", VALID, "--json"], 0, { ok: true, data: { valid: true } }],
     [["config", "validate", "--config-dir", INVALID, "--json"], 1, { ok: false, error: { code: "CONFIG_ERROR" } }],
@@ -713,11 +1132,14 @@ describe("smoke", () => {
   });
 });
 
-/** Runs the built binary, or the source when the binary is missing or old. */
 function spawnBench(cwd: string, ...argv: string[]) {
+  return Bun.spawnSync([...benchCommand(), ...argv], { env: ENV, cwd });
+}
+
+/** The built binary, or the source when the binary is missing or old. */
+function benchCommand(): string[] {
   const binary = join(import.meta.dir, "..", "build", "bench");
-  const command = isFresh(binary) ? [binary] : [process.execPath, join(import.meta.dir, "main.ts")];
-  return Bun.spawnSync([...command, ...argv], { env: ENV, cwd });
+  return isFresh(binary) ? [binary] : [process.execPath, join(import.meta.dir, "main.ts")];
 }
 
 /** True when the binary is newer than every source file, so the smoke tests never run an old build. */

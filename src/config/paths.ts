@@ -1,20 +1,7 @@
 import { isAbsolute, join, resolve } from "node:path";
 import type { Env } from "../core/env.ts";
 import { BenchError } from "../core/errors.ts";
-
-/** The user's home directory, or undefined when HOME is unset or not absolute. */
-export function homeDir(env: Env): string | undefined {
-  return env.HOME !== undefined && isAbsolute(env.HOME) ? env.HOME : undefined;
-}
-
-/**
- * Expands a leading `~` or `~/`. Anything else, including `~user`, comes back unchanged.
- * Returns undefined when the path needs a home directory and there is none.
- */
-export function expandTilde(path: string, home: string | undefined): string | undefined {
-  if (path !== "~" && !path.startsWith("~/")) return path;
-  return home === undefined ? undefined : join(home, path.slice(1));
-}
+import { expandTilde, homeDir } from "../core/files.ts";
 
 /**
  * Finds the config directory: the --config-dir flag, BENCH_CONFIG_DIR, XDG_CONFIG_HOME/bench,
