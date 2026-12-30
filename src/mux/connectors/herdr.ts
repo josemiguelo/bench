@@ -3,7 +3,7 @@ import type { Env } from "../../core/env.ts";
 import { BenchError } from "../../core/errors.ts";
 import type { CreatedTab, MuxConnector, MuxContext, MuxSpace } from "../types.ts";
 
-// The only file that knows Herdr: its program, the arguments, and the answers.
+// The only file that knows Herdr: its program, the arguments, and the answers. Herdr calls a cwd `folder`.
 
 const TIMEOUT_MS = 30_000;
 
@@ -28,12 +28,12 @@ export function createHerdrConnector({ env, cwd }: MuxContext, timeoutMs = TIMEO
       if (!Array.isArray(answer.spaces)) throw unreadable("list its spaces");
       return answer.spaces.map(parseSpace);
     },
-    async createSpace({ name, folder, tab }) {
-      const answer = await doCommand("space.new", { name, folder, tab: tab.name, argv: tab.argv ?? undefined, focus: false });
+    async createSpace({ name, cwd, tab }) {
+      const answer = await doCommand("space.new", { name, folder: cwd, tab: tab.name, argv: tab.argv ?? undefined, focus: false });
       return { id: readId(answer, "space", "space.new"), tab: readTab(answer, "space.new") };
     },
-    async createTab({ space, name, folder, argv }) {
-      return readTab(await doCommand("tab.new", { space, name, folder, argv: argv ?? undefined, focus: false }), "tab.new");
+    async createTab({ space, name, cwd, argv }) {
+      return readTab(await doCommand("tab.new", { space, name, folder: cwd, argv: argv ?? undefined, focus: false }), "tab.new");
     },
     async selectSpace(id) {
       await doCommand("space.select", { id });
@@ -154,7 +154,7 @@ function parseSpace(value: unknown): MuxSpace {
   return {
     id,
     name: typeof name === "string" ? name : null,
-    ...(typeof folder === "string" && { folder }),
+    ...(typeof folder === "string" && { cwd: folder }),
     ...(typeof machine === "string" && { machine }),
     ...(typeof active === "boolean" && { active }),
     tabs: tabs.map((tab: unknown) => {

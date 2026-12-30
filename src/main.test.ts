@@ -1374,11 +1374,11 @@ ${extra}`,
     const { exitCode, stdout, stderr } = await runIn(feature, env, "session", "open");
     expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
     expect(stdout).toBe(`✔ Opened space 'app feature'
-  mux:    herdr
-  id:     sp1
-  folder: ${feature}
-  tabs:   agent, logs
-  shown:  yes
+  mux:   herdr
+  id:    sp1
+  cwd:   ${feature}
+  tabs:  agent, logs
+  shown: yes
 `);
     expect(fake.spaces).toMatchObject([{ name: "app feature", folder: feature, tabs: [{ name: "agent" }, { name: "logs" }] }]);
     expect(fake.changes.at(-1)).toEqual(["herdr-app", "do", "tab.select", "--id", "tb2"]);
@@ -1396,15 +1396,15 @@ ${extra}`,
     const { exitCode, stdout } = await runIn(repo.path, env, "session", "open", "feature", "--plan");
     expect(exitCode).toBe(0);
     expect(stdout).toBe(`Plan: open space 'app feature'
-  mux:          herdr
-  space:        app feature (new)
-  space folder: ${feature}
-  show it:      yes
-  layout:       dev (from ${env.BENCH_CONFIG_DIR}/config.toml)
+  mux:         herdr
+  space:       app feature (new)
+  space cwd:   ${feature}
+  show it:     yes
+  layout:      dev (from ${env.BENCH_CONFIG_DIR}/config.toml)
   tabs:
     agent: ["claude"]
     logs: ["zsh", "-c", "tail *.log"] focus
-  can proceed:  ✔ yes
+  can proceed: ✔ yes
 `);
     fake.fail({ ls: { stderr: "no running window" } });
     const down = await call(repo.path, "session", "open", "feature", "--plan");
@@ -1430,12 +1430,12 @@ ${extra}`,
     expect((await call(feature, "session", "open", "--layout", "nope")).error.code).toBe("CONFIG_ERROR");
   });
 
-  test("open --cwd works on any folder", async () => {
+  test("open --cwd works on any directory", async () => {
     const { fake, call } = setUp();
     const folder = writeFiles(join(scratch, `folder-${count}`), { "a/file": "" });
     const opened = await call(folder, "session", "open", "--cwd", "./a", "--agent", "codex", "--background");
     expect(Object.keys(opened.data)).toEqual(["kind", "view"]);
-    expect(opened).toMatchObject({ ok: true, data: { kind: "cwd", view: { action: "created", name: "a", folder: join(folder, "a"), layout: { agent: "codex" } } } });
+    expect(opened).toMatchObject({ ok: true, data: { kind: "cwd", view: { action: "created", name: "a", cwd: join(folder, "a"), layout: { agent: "codex" } } } });
     expect(commands(fake)).toEqual(["space.new", "tab.new"]);
     const conflict = await call(folder, "session", "open", "--cwd", ".", "--name", "a");
     expect(conflict).toMatchObject({ exitCode: 1, error: { code: "VIEW_CONFLICT" } });
@@ -1458,7 +1458,7 @@ ${extra}`,
     const { repo, fake, call, feature } = setUp();
     const before = snapshot(repo.path);
     const state = existsSync(STATE) ? snapshot(STATE) : undefined;
-    expect((await call(app.path, "session", "open", "feature", "--repo", "app")).data.view).toMatchObject({ name: "app feature", folder: feature });
+    expect((await call(app.path, "session", "open", "feature", "--repo", "app")).data.view).toMatchObject({ name: "app feature", cwd: feature });
     expect((await call(app.path, "session", "close", "feature", "--repo", "app")).data).toEqual({ mux: "herdr", closed: true, id: "sp1", name: "app feature" });
     expect(await call(repo.path, "session", "open", "nope")).toMatchObject({ exitCode: 1, error: { code: "WORKTREE_NOT_FOUND" } });
     expect(fake.spaces).toEqual([]);
@@ -1466,7 +1466,7 @@ ${extra}`,
     expect(existsSync(STATE) ? snapshot(STATE) : undefined).toEqual(state);
   });
 
-  test("open and close refuse to mix a worktree with a folder or space", async () => {
+  test("open and close refuse to mix a worktree with a directory or space", async () => {
     const { repo, fake, call } = setUp();
     fake.spaces = [{ id: "spA", name: "work", folder: repo.path, tabs: [] }];
     for (const argv of [
@@ -1489,7 +1489,7 @@ ${extra}`,
     expect(fake.changes).toEqual([]);
   });
 
-  test("close closes the space of a worktree, and only on its folder", async () => {
+  test("close closes the space of a worktree, and only on its directory", async () => {
     const { repo, fake, env, call, feature } = setUp();
     const at = (folder: string) => [{ id: "spA", name: "app feature", folder, tabs: [{ id: "t", name: "logs" }] }];
     const before = snapshot(repo.path);
@@ -1497,7 +1497,7 @@ ${extra}`,
     expect((await runIn(repo.path, env, "session", "close", "feature", "--plan")).stdout).toBe(`Plan: close space 'app feature'
   mux:         herdr
   id:          spA
-  folder:      ${feature}
+  cwd:         ${feature}
   tabs:        logs
   space:       close, and end its terminals
   can proceed: ✔ yes
@@ -1523,7 +1523,7 @@ ${extra}`,
     fake.spaces = [{ id: "spA", name: "work", folder: repo.path, tabs: [] }];
     const tab = (...argv: string[]) => call(repo.path, "session", "open-tab", "--space", "work", "--cwd", ".", ...argv);
     const { stdout } = await runIn(repo.path, { ...ENV, ...fake.env }, "session", "open-tab", "--mux", "herdr", "--space", "work", "--cwd", ".", "--name", "x", "--json", "--", "vi", "--help");
-    expect(JSON.parse(stdout)).toMatchObject({ ok: true, data: { tab: { action: "created", argv: ["vi", "--help"], terminal: "t1" } } });
+    expect(JSON.parse(stdout)).toMatchObject({ ok: true, data: { tab: { action: "created", cwd: repo.path, argv: ["vi", "--help"], terminal: "t1" } } });
     expect((await tab("--name", "y", "--shell", "ls | wc", "--select")).data.tab).toMatchObject({
       argv: ["zsh", "-c", "ls | wc"],
       selected: true,
@@ -1538,7 +1538,7 @@ ${extra}`,
     });
     const before = fake.changes.length;
     expect((await tab("--name", "x", "--plan")).data).toMatchObject({ can_proceed: false, blockers: [{ code: "VIEW_EXISTS" }] });
-    expect((await tab("--name", "new", "--plan")).data).toMatchObject({ can_proceed: true, action: "create", space: { id: "spA" } });
+    expect((await tab("--name", "new", "--plan")).data).toMatchObject({ can_proceed: true, action: "create", space: { id: "spA" }, cwd: repo.path });
     expect(await tab()).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR", message: expect.stringContaining("--name") } });
     expect(await tab("--name=-x")).toMatchObject({ exitCode: 2 });
     const both = await runIn(repo.path, ENV, "session", "open-tab", "--space", "s", "--name", "n", "--cwd", ".", "--shell", "a", "--", "b");
@@ -1550,7 +1550,7 @@ ${extra}`,
     const { repo, fake, call } = setUp();
     fake.spaces = [{ id: "spA", name: "work", folder: repo.path, tabs: [{ id: "t", name: null }] }];
     const close = (...argv: string[]) => call(repo.path, "session", "close", ...argv);
-    expect((await close("--name", "work", "--plan")).data).toMatchObject({ action: "close", space: { id: "spA" }, can_proceed: true });
+    expect((await close("--name", "work", "--plan")).data).toMatchObject({ action: "close", space: { id: "spA", cwd: repo.path }, can_proceed: true });
     expect((await close("--name", "work", "--expect-cwd", "all_worktrees", "--if-open")).error.code).toBe("VIEW_CONFLICT");
     expect(await close()).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
     expect(await close("--plan")).toMatchObject({ exitCode: 2 });

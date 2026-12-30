@@ -76,6 +76,7 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - Tests use `MockMux` for the rules, and `FakeHerdr` for the Herdr connector. `GIT_ENV` points at programs that don't exist, so no test reaches a real window.
 - Guards fail closed. Never skip a hook silently, and never run one from an untrusted `.bench.toml`.
 - `src/mux/` never imports from `src/cli/`. Everything a multiplexer needs, such as its programs, variables, and hints, stays in its file in `src/mux/connectors/`. Only `src/mux/registry.ts` imports those files. A test checks both.
+- bench calls the directory of a space or tab `cwd`, as in `--cwd`. A connector translates to and from its multiplexer's own word.
 - Connectors do single steps. What is safe to reuse or close is decided in `src/mux/views.ts`, for all of them.
 - Never pick a multiplexer by guessing. It comes from `--mux`, `BENCH_MUX`, or the config. Only `bench session` needs one.
 - `src/config/` gets the names of the multiplexers as an argument, because it can't import from `src/mux/`.

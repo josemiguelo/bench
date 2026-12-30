@@ -8,7 +8,7 @@ import type { MuxConnector, MuxSpace, MuxTab } from "./types.ts";
 export interface SpaceRequest {
   name: string;
   /** Canonical. */
-  folder: string;
+  cwd: string;
   tabs: readonly ViewTab[];
   /** Show it. Otherwise the window stays where it is. */
   select: boolean;
@@ -18,7 +18,7 @@ export interface OpenedSpace {
   action: "created" | "reused";
   id: string;
   name: string;
-  folder: string;
+  cwd: string;
   selected: boolean;
   tabs: MuxTab[];
   /** Set when the space is open, but not everything in it worked. */
@@ -26,28 +26,28 @@ export interface OpenedSpace {
 }
 
 /** Finds the space `openSpace` would reuse. Throws VIEW_CONFLICT when the name stands for something else. */
-export async function planSpace(mux: MuxConnector, { name, folder }: Pick<SpaceRequest, "name" | "folder">): Promise<MuxSpace | undefined> {
+export async function planSpace(mux: MuxConnector, { name, cwd }: Pick<SpaceRequest, "name" | "cwd">): Promise<MuxSpace | undefined> {
   const space = findByName(mux, await mux.listSpaces(), name);
-  if (space !== undefined) checkFolder(space, folder);
+  if (space !== undefined) checkCwd(space, cwd);
   return space;
 }
 
 export async function openSpace(mux: MuxConnector, request: SpaceRequest): Promise<OpenedSpace> {
-  const { name, folder, tabs, select } = request;
+  const { name, cwd, tabs, select } = request;
   const existing = await planSpace(mux, request);
   if (existing !== undefined) {
     if (select) await mux.selectSpace(existing.id);
-    return { action: "reused", id: existing.id, name, folder, selected: select, tabs: existing.tabs };
+    return { action: "reused", id: existing.id, name, cwd, selected: select, tabs: existing.tabs };
   }
 
   const [first, ...rest] = tabs;
   if (first === undefined) throw new Error("a layout needs at least one tab");
   // Nothing takes the focus until every tab is there.
-  const { id: space, tab } = await mux.createSpace({ name, folder, tab: { name: first.name, argv: first.argv } });
-  const opened: OpenedSpace = { action: "created", id: space, name, folder, selected: false, tabs: [{ id: tab.id, name: first.name }] };
+  const { id: space, tab } = await mux.createSpace({ name, cwd, tab: { name: first.name, argv: first.argv } });
+  const opened: OpenedSpace = { action: "created", id: space, name, cwd, selected: false, tabs: [{ id: tab.id, name: first.name }] };
   try {
     for (const { name: tabName, argv } of rest) {
-      const { id } = await mux.createTab({ space, name: tabName, folder, argv });
+      const { id } = await mux.createTab({ space, name: tabName, cwd, argv });
       opened.tabs.push({ id, name: tabName });
     }
     if (select) {
@@ -68,7 +68,7 @@ export interface TabRequest {
   space: string;
   name: string;
   /** Canonical. */
-  folder: string;
+  cwd: string;
   /** Null for a plain shell. */
   argv: string[] | null;
   select: boolean;
@@ -105,7 +105,7 @@ export async function planTab(
 }
 
 export async function openTab(mux: MuxConnector, request: TabRequest): Promise<OpenedTab> {
-  const { name, folder, argv, select } = request;
+  const { name, cwd, argv, select } = request;
   const { space, existing } = await planTab(mux, request);
   const base = { space: { id: space.id, name: space.name }, name, selected: select };
   if (existing !== undefined) {
@@ -113,7 +113,7 @@ export async function openTab(mux: MuxConnector, request: TabRequest): Promise<O
     return { ...base, action: "reused", id: existing.id, terminal: null };
   }
 
-  const tab = await mux.createTab({ space: space.id, name, folder, argv });
+  const tab = await mux.createTab({ space: space.id, name, cwd, argv });
   const opened: OpenedTab = { ...base, action: "created", id: tab.id, terminal: tab.terminal, selected: false };
   try {
     if (select) {
@@ -130,8 +130,8 @@ export async function openTab(mux: MuxConnector, request: TabRequest): Promise<O
 export interface CloseRequest {
   id?: string;
   name?: string;
-  /** Only close the space if it is open on this folder. */
-  folder?: string;
+  /** Only close the space if it is open on this directory. */
+  expectCwd?: string;
   /** Accept that there is no such space. Everything else still fails. */
   if_open: boolean;
 }
@@ -141,7 +141,7 @@ export type ClosedSpace =
   | { closed: false; reason: "not_open" };
 
 /** Finds the space `closeSpace` would close. Undefined when it isn't open and `if_open` is set. */
-export async function planClose(mux: MuxConnector, { id, name, folder, if_open }: CloseRequest): Promise<MuxSpace | undefined> {
+export async function planClose(mux: MuxConnector, { id, name, expectCwd, if_open }: CloseRequest): Promise<MuxSpace | undefined> {
   if ((id === undefined) === (name === undefined)) {
     throw new BenchError("USAGE_ERROR", "bench needs either '--id' or '--name' to know which space to close.");
   }
@@ -151,7 +151,7 @@ export async function planClose(mux: MuxConnector, { id, name, folder, if_open }
     if (if_open) return undefined;
     throw notFound(mux, id ?? name!);
   }
-  if (folder !== undefined) checkFolder(space, folder);
+  if (expectCwd !== undefined) checkCwd(space, expectCwd);
   return space;
 }
 
@@ -229,11 +229,11 @@ function findByName(mux: MuxConnector, spaces: readonly MuxSpace[], name: string
   });
 }
 
-function checkFolder({ id, name, folder, machine }: MuxSpace, expected: string): void {
+function checkCwd({ id, name, cwd, machine }: MuxSpace, expected: string): void {
   const wanted = canonicalPrefix(expected);
-  // The same path on another machine is another folder.
-  if (machine === undefined && folder !== undefined && canonicalPrefix(folder) === wanted) return;
-  const actual = folder === undefined ? "no folder" : machine === undefined ? folder : `${folder} on ${machine}`;
+  // The same path on another machine is another directory.
+  if (machine === undefined && cwd !== undefined && canonicalPrefix(cwd) === wanted) return;
+  const actual = cwd === undefined ? "no cwd" : machine === undefined ? `cwd ${cwd}` : `cwd ${cwd} on ${machine}`;
   throw new BenchError("VIEW_CONFLICT", `The space '${name ?? id}' has ${actual}, not ${wanted}.`, {
     hint: "Close or rename that space, or use another name.",
   });

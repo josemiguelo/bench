@@ -1,6 +1,6 @@
 # Sessions
 
-`bench session` opens your worktrees and folders in your terminal multiplexer. Each one gets a space, with the tabs your [layout](config.md#layouts) describes.
+`bench session` opens your worktrees and directories in your terminal multiplexer. Each one gets a space, with the tabs your [layout](config.md#layouts) describes.
 
 ```sh
 bench session open fix             # a worktree
@@ -31,20 +31,20 @@ There is no default, and bench never guesses which one you use. Without a choice
 
 There are two forms. Mixing them is a `USAGE_ERROR`.
 
-| | Worktree | Folder |
+| | Worktree | Directory |
 | --- | --- | --- |
 | Command | `bench session open [<name>]` | `bench session open --cwd <dir>` |
-| Opens | The worktree with that directory name or branch, or the one you are in | Any folder that exists |
+| Opens | The worktree with that directory name or branch, or the one you are in | Any directory that exists |
 | Other repo | `--repo <path\|name>` | Not allowed |
-| Name of the space | `<repo> <worktree>`, such as `app fix` | The folder's name, or `--name` |
+| Name of the space | `<repo> <worktree>`, such as `app fix` | The directory's name, or `--name` |
 
 The worktree has to exist. Create it first with `bench wt add`.
 
 | The multiplexer has | bench does |
 | --- | --- |
 | No space with this name | Creates it with all tabs, then shows the tab with `focus`, or else the first one |
-| One, on the same folder | Shows it. Its tabs stay as they are |
-| One, on another folder or another machine | Refuses with `VIEW_CONFLICT` |
+| One, on the same directory | Shows it. Its tabs stay as they are |
+| One, on another directory or another machine | Refuses with `VIEW_CONFLICT` |
 | More than one | Refuses with `VIEW_CONFLICT` |
 
 `--background` opens the space without showing it.
@@ -62,7 +62,7 @@ The first match wins:
 
 - A layout name that doesn't exist is an error.
 - bench reads the repo's config from its root, not from the worktree. A branch can't bring its own layout.
-- `--cwd` uses the config of the repo the folder is in, if there is one.
+- `--cwd` uses the config of the repo the directory is in, if there is one.
 
 **Agents.** `<agent>` in a tab's `command` or `shell` stands for the agent: `--agent`, then the layout's `default_agent`, then the global one. If a tab uses it and none is set, bench stops. `--agent` takes one program, without arguments.
 
@@ -80,7 +80,7 @@ bench session open-tab --space app --name logs --cwd . --shell 'tail -f *.log | 
 | Flag | Effect |
 | --- | --- |
 | `--space` | Id or name of the space. bench tries the id first |
-| `--name`, `--cwd` | Name of the tab, and the folder it starts in |
+| `--name`, `--cwd` | Name of the tab, and the directory it starts in |
 | `--shell`, or `-- <args>...` | What to run. Without either, a plain shell |
 | `--select` | Shows the tab. Otherwise it opens in the background |
 | `--ensure` | Uses a tab that already has this name. Otherwise that is `VIEW_EXISTS`. bench doesn't check what runs in it |
@@ -98,11 +98,11 @@ Closing a space ends its terminals and everything in them. It never removes the 
 | --- | --- | --- |
 | Command | `bench session close [<name>]` | `bench session close --id <id>`, or `--name <space>` |
 | Other repo | `--repo <path\|name>` | Not allowed |
-| Folder check | Always: the space has to be on the worktree's folder | Only with `--expect-cwd`. The folder can be gone already |
+| Directory check | Always: the space has to be on the worktree's directory | Only with `--expect-cwd`. The directory can be gone already |
 
 Mixing the two forms is a `USAGE_ERROR`.
 
-`--if-open` accepts that there is no such space. It never hides other problems: the multiplexer doesn't answer, two spaces have the name, or the folder is another one.
+`--if-open` accepts that there is no such space. It never hides other problems: the multiplexer doesn't answer, two spaces have the name, or the directory is another one.
 
 To clean up a worktree completely, close its space first, from a terminal outside it:
 
@@ -149,7 +149,7 @@ The rules on this page are the same for every connector: when to reuse a space, 
 
 | Method | Does |
 | --- | --- |
-| `listSpaces` | Lists every space with its id, name, folder, and tabs. It only reads |
+| `listSpaces` | Lists every space with its id, name, cwd, and tabs. It only reads |
 | `createSpace` | Creates a space with one tab, and returns both ids |
 | `createTab` | Adds a tab to a space |
 | `selectSpace`, `selectTab` | Shows a space, or a tab in it |
@@ -160,7 +160,7 @@ What bench relies on:
 - **Failures are errors.** Every method throws `MUX_ERROR`. When the multiplexer isn't running, `listSpaces` throws too. An empty list means that there are no spaces.
 - **Creating never moves the focus.** bench shows the right tab once all of them are there.
 - **`argv` runs directly.** Never join it into a shell line. If the multiplexer only takes a shell line, quote each argument.
-- **`folder` is where the space was opened**, not where its terminal is now. Leave it out when you can't tell. bench then refuses to reuse the space.
+- **`cwd` is where the space was opened**, not where its terminal is now. Leave it out when you can't tell. bench then refuses to reuse the space.
 - **`machine` is set for a space on another computer.** bench never reuses those.
 - **Everything about the multiplexer stays in its connector**: programs, environment variables, and hints. A test checks this for `herdr`. Extend it for yours.
 

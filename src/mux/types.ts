@@ -12,9 +12,9 @@ export interface MuxTab {
 export interface MuxSpace {
   id: string;
   name: string | null;
-  /** The folder it was opened on. Leave it out when unknown: bench then never reuses or closes the space by folder. */
-  folder?: string;
-  /** Set when the folder is on another machine. */
+  /** The directory it was opened on. Leave it out when unknown: bench then never reuses or closes the space by cwd. */
+  cwd?: string;
+  /** Set when the directory is on another machine. */
   machine?: string;
   active?: boolean;
   tabs: MuxTab[];
@@ -24,15 +24,15 @@ export interface CreateTabInput {
   /** Id of the space. */
   space: string;
   name: string;
-  folder: string;
+  cwd: string;
   /** Run directly, never through a shell. Null for the user's plain shell. */
   argv: readonly string[] | null;
 }
 
 export interface CreateSpaceInput {
   name: string;
-  folder: string;
-  /** Its first tab, in the same folder. */
+  cwd: string;
+  /** Its first tab, in the same directory. */
   tab: Pick<CreateTabInput, "name" | "argv">;
 }
 

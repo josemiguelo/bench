@@ -8,19 +8,19 @@ import { type CloseRequest, closeSpace, closeTab, type CloseTabRequest, openSpac
 const scratch = makeScratch("bench-views-");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-const folder = join(scratch, "work");
-mkdirSync(folder);
-symlinkSync(folder, join(scratch, "link"));
+const cwd = join(scratch, "work");
+mkdirSync(cwd);
+symlinkSync(cwd, join(scratch, "link"));
 
 let mux: MockMux;
 beforeEach(() => {
   mux = new MockMux();
 });
 
-const space = (id: string, name: string | null, at: string | undefined = folder, extra = {}) => ({
+const space = (id: string, name: string | null, at: string | undefined = cwd, extra = {}) => ({
   id,
   name,
-  folder: at,
+  cwd: at,
   tabs: [{ id: `${id}-tab`, name: "one" }],
   ...extra,
 });
@@ -31,14 +31,14 @@ describe("openSpace", () => {
     { name: "edit", argv: null, focus: true },
     { name: "log", argv: ["zsh", "-c", "tail *"], focus: false },
   ];
-  const open = (extra: Partial<SpaceRequest> = {}) => openSpace(mux, { name: "app fix", folder, tabs, select: true, ...extra });
+  const open = (extra: Partial<SpaceRequest> = {}) => openSpace(mux, { name: "app fix", cwd, tabs, select: true, ...extra });
 
   test("creates every tab in the background, then shows the one with focus", async () => {
     expect(await open()).toMatchObject({ action: "created", id: "space1", selected: true, tabs: [{ id: "tab1" }, { id: "tab2" }, { id: "tab3" }] });
     expect(mux.changes).toEqual([
-      ["createSpace", { name: "app fix", folder, tab: { name: "agent", argv: ["claude", "a b"] } }],
-      ["createTab", { space: "space1", name: "edit", folder, argv: null }],
-      ["createTab", { space: "space1", name: "log", folder, argv: ["zsh", "-c", "tail *"] }],
+      ["createSpace", { name: "app fix", cwd, tab: { name: "agent", argv: ["claude", "a b"] } }],
+      ["createTab", { space: "space1", name: "edit", cwd, argv: null }],
+      ["createTab", { space: "space1", name: "log", cwd, argv: ["zsh", "-c", "tail *"] }],
       ["selectSpace", "space1"],
       ["selectTab", "space1", "tab2"],
     ]);
@@ -52,7 +52,7 @@ describe("openSpace", () => {
     expect(mux.changes.slice(before).map(([method]) => method)).toEqual(["createSpace"]);
   });
 
-  test("reuses a space on the same folder, also through a link, and leaves its tabs alone", async () => {
+  test("reuses a space on the same directory, also through a link, and leaves its tabs alone", async () => {
     mux.spaces = [space("spX", "app fix", join(scratch, "link"))];
     expect(await open()).toMatchObject({ action: "reused", id: "spX", tabs: [{ name: "one" }] });
     expect(mux.changes).toEqual([["selectSpace", "spX"]]);
@@ -61,9 +61,9 @@ describe("openSpace", () => {
   });
 
   test.each([
-    ["another folder", [space("a", "app fix", "/elsewhere")], ["/elsewhere", folder]],
-    ["no folder", [{ id: "a", name: "app fix", tabs: [] }], [folder]],
-    ["the same path on another machine", [space("a", "app fix", folder, { machine: "vps" })], ["vps"]],
+    ["another directory", [space("a", "app fix", "/elsewhere")], ["/elsewhere", cwd]],
+    ["no cwd", [{ id: "a", name: "app fix", tabs: [] }], [cwd]],
+    ["the same path on another machine", [space("a", "app fix", cwd, { machine: "vps" })], ["vps"]],
     ["the same name twice", [space("a", "app fix"), space("b", "app fix")], ["a, b"]],
   ])("refuses %s", async (_, spaces, mentions) => {
     mux.spaces = spaces;
@@ -83,7 +83,7 @@ describe("openSpace", () => {
 
 describe("openTab", () => {
   const open = (extra: Partial<TabRequest> = {}) =>
-    openTab(mux, { space: "app", name: "new", folder, argv: null, select: false, ensure: false, ...extra });
+    openTab(mux, { space: "app", name: "new", cwd, argv: null, select: false, ensure: false, ...extra });
   beforeEach(() => {
     mux.spaces = [space("sp1", "app"), space("app", "id wins"), space("sp3", "twin"), space("sp4", "twin")];
   });
@@ -115,8 +115,8 @@ describe("closeSpace", () => {
     mux.spaces = [space("sp1", "app"), space("sp2", "twin"), space("sp3", "twin")];
   });
 
-  test("closes by id or name, when the folder matches", async () => {
-    expect(await close({ name: "app", folder: join(scratch, "link") })).toEqual({ closed: true, id: "sp1", name: "app" });
+  test("closes by id or name, when the directory matches", async () => {
+    expect(await close({ name: "app", expectCwd: join(scratch, "link") })).toEqual({ closed: true, id: "sp1", name: "app" });
     expect(await close({ id: "sp2" })).toMatchObject({ closed: true });
     expect(mux.changes).toEqual([
       ["closeSpace", "sp1"],
@@ -124,9 +124,9 @@ describe("closeSpace", () => {
     ]);
   });
 
-  test("matches a folder that is gone, also through a link", async () => {
+  test("matches a directory that is gone, also through a link", async () => {
     mux.spaces = [space("sp1", "app", join(scratch, "link/gone"))];
-    expect(await close({ name: "app", folder: join(folder, "gone") })).toMatchObject({ closed: true });
+    expect(await close({ name: "app", expectCwd: join(cwd, "gone") })).toMatchObject({ closed: true });
   });
 
   test("needs exactly one of id and name", async () => {
@@ -137,7 +137,7 @@ describe("closeSpace", () => {
     await expect(close({ name: "nope" })).rejects.toMatchObject({ code: "VIEW_NOT_FOUND" });
     expect(await close({ name: "nope", if_open: true })).toEqual({ closed: false, reason: "not_open" });
     await expect(close({ name: "twin", if_open: true })).rejects.toMatchObject({ code: "VIEW_CONFLICT" });
-    await expect(close({ name: "app", folder: "/elsewhere", if_open: true })).rejects.toMatchObject({ code: "VIEW_CONFLICT" });
+    await expect(close({ name: "app", expectCwd: "/elsewhere", if_open: true })).rejects.toMatchObject({ code: "VIEW_CONFLICT" });
     mux.failing = ["listSpaces"];
     await expect(close({ name: "nope", if_open: true })).rejects.toMatchObject({ code: "MUX_ERROR" });
     expect(mux.changes).toEqual([]);
@@ -149,8 +149,8 @@ describe("closeTab", () => {
   const tab = (id: string, name: string | null) => ({ id, name });
   beforeEach(() => {
     mux.spaces = [
-      space("sp1", "app", folder, { tabs: [tab("a", "logs"), tab("b", "twin"), tab("c", "twin")] }),
-      space("sp2", "other", folder, { tabs: [tab("d", "logs")] }),
+      space("sp1", "app", cwd, { tabs: [tab("a", "logs"), tab("b", "twin"), tab("c", "twin")] }),
+      space("sp2", "other", cwd, { tabs: [tab("d", "logs")] }),
       space("sp3", "same"),
       space("sp4", "same"),
     ];

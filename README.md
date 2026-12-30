@@ -60,7 +60,7 @@ bench rebases the branch if the target has new commits, runs your `pre_merge` ho
 
 ## Open a session
 
-bench can open a worktree, or any folder, in your terminal multiplexer, with the tabs from your layout:
+bench can open a worktree, or any directory, in your terminal multiplexer, with the tabs from your layout:
 
 ```sh
 export BENCH_MUX=herdr             # or set mux in your config

@@ -9,7 +9,7 @@ import { createHerdrConnector } from "./herdr.ts";
 const scratch = makeScratch("bench-herdr-");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-const folder = "/work";
+const cwd = "/work";
 const DOWN = { stderr: "no running window\n" };
 let count = 0;
 let fake: FakeHerdr;
@@ -21,14 +21,14 @@ beforeEach(() => {
 
 describe("commands", () => {
   test("creates spaces and tabs without taking the focus", async () => {
-    expect(await herdr.createSpace({ name: "app fix", folder, tab: { name: "agent", argv: ["claude", "a b"] } })).toEqual({
+    expect(await herdr.createSpace({ name: "app fix", cwd, tab: { name: "agent", argv: ["claude", "a b"] } })).toEqual({
       id: "sp1",
       tab: { id: "tb1", terminal: "t1" },
     });
-    expect(await herdr.createTab({ space: "sp1", name: "edit", folder, argv: null })).toEqual({ id: "tb2", terminal: "t2" });
+    expect(await herdr.createTab({ space: "sp1", name: "edit", cwd, argv: null })).toEqual({ id: "tb2", terminal: "t2" });
     expect(fake.changes).toEqual([
-      ["herdr-app", "do", "space.new", "--name", "app fix", "--folder", folder, "--tab", "agent", "--argv", '["claude","a b"]', "--focus", "false"],
-      ["herdr-app", "do", "tab.new", "--space", "sp1", "--name", "edit", "--folder", folder, "--focus", "false"],
+      ["herdr-app", "do", "space.new", "--name", "app fix", "--folder", cwd, "--tab", "agent", "--argv", '["claude","a b"]', "--focus", "false"],
+      ["herdr-app", "do", "tab.new", "--space", "sp1", "--name", "edit", "--folder", cwd, "--focus", "false"],
     ]);
   });
 
@@ -48,11 +48,11 @@ describe("commands", () => {
 
   test("lists spaces, with what is missing left out", async () => {
     fake.spaces = [
-      { id: "a", name: "app", folder, machine: "vps", tabs: [{ id: "t", name: null }] },
+      { id: "a", name: "app", folder: cwd, machine: "vps", tabs: [{ id: "t", name: null }] },
       { id: "b", name: null, folder: null, machine: null, tabs: [] },
     ];
     expect(await herdr.listSpaces()).toEqual([
-      { id: "a", name: "app", folder, machine: "vps", tabs: [{ id: "t", name: null }] },
+      { id: "a", name: "app", cwd, machine: "vps", tabs: [{ id: "t", name: null }] },
       { id: "b", name: null, tabs: [] },
     ]);
   });
@@ -83,7 +83,7 @@ describe("errors", () => {
 
   test("an answer without the new ids", async () => {
     fake.fail({ "space.new": { stdout: "{}", exit: 0 } });
-    await expect(herdr.createSpace({ name: "x", folder, tab: { name: "a", argv: null } })).rejects.toMatchObject({
+    await expect(herdr.createSpace({ name: "x", cwd, tab: { name: "a", argv: null } })).rejects.toMatchObject({
       code: "MUX_ERROR",
       message: expect.stringContaining("'space'"),
     });

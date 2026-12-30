@@ -19,7 +19,7 @@ export class MockMux implements MuxConnector {
   createSpace: MuxConnector["createSpace"] = async (input) => {
     this.record("createSpace", input);
     const tab = this.newTab();
-    const space = { id: `space${this.spaces.length + 1}`, name: input.name, folder: input.folder, tabs: [{ id: tab.id, name: input.tab.name }] };
+    const space = { id: `space${this.spaces.length + 1}`, name: input.name, cwd: input.cwd, tabs: [{ id: tab.id, name: input.tab.name }] };
     this.spaces.push(space);
     return { id: space.id, tab };
   };

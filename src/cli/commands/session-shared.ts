@@ -32,7 +32,7 @@ export function chooseMux({ flags, env, cwd }: MuxInput, config: { mux?: string 
 /** A space to open. */
 export interface View {
   name: string;
-  folder: string;
+  cwd: string;
   select: boolean;
   layout: ViewLayout;
 }
@@ -44,7 +44,7 @@ export function viewOf(
   worktree: { handle: string; path: string },
 ): View {
   const layout = resolveLayout({ config: workspace.config, repo, layout: flags.layout, agent: flags.agent });
-  return { name: spaceName(repo, worktree), folder: worktree.path, select: !flags.background, layout };
+  return { name: spaceName(repo, worktree), cwd: worktree.path, select: !flags.background, layout };
 }
 
 /** The name of the space a worktree gets. */
@@ -77,13 +77,13 @@ export async function planView(mux: MuxConnector, view: View): Promise<ViewPlan>
   const error = found instanceof BenchError ? found : undefined;
   const existing = found instanceof BenchError ? undefined : found;
   const action = error !== undefined ? "unknown" : existing === undefined ? "create" : "reuse";
-  const { name, folder, select, layout } = view;
+  const { name, cwd, select, layout } = view;
   const data = {
     mux: mux.name,
     action,
     id: existing?.id ?? null,
     name,
-    folder,
+    cwd,
     select,
     layout: describeLayout(layout),
     tabs: layout.tabs,
@@ -97,7 +97,7 @@ function describeLayout({ name, source, agent }: ViewLayout) {
 }
 
 export function viewPlanFields(style: Style, { mux, view, action, error }: ViewPlan): Field[] {
-  const { name, folder, select, layout } = view;
+  const { name, cwd, select, layout } = view;
   const notes = {
     create: style.dim("(new)"),
     reuse: style.dim("(already open, its tabs stay as they are)"),
@@ -106,7 +106,7 @@ export function viewPlanFields(style: Style, { mux, view, action, error }: ViewP
   return [
     ["mux", mux],
     ["space", `${style.accent(name)} ${notes[action]}`],
-    ["space folder", folder],
+    ["space cwd", cwd],
     ["show it", select ? "yes" : style.dim("no, stays in the background")],
     ["layout", withOrigin(style, layout.name ?? (layout.source === null ? style.dim("none, one plain shell") : "the repo's own"), layout.source ?? undefined)],
     ["tabs", layout.tabs.map((tab) => formatViewTab(style, tab))],
@@ -125,15 +125,15 @@ export interface ViewReport {
 
 /** Opens the view. Throws when nothing was opened; `error` means that only part of it worked. */
 export async function openView(style: Style, mux: MuxConnector, view: View): Promise<ViewReport> {
-  const { name, folder, select, layout } = view;
-  const { error, ...opened } = await openSpace(mux, { name, folder, select, tabs: layout.tabs });
+  const { name, cwd, select, layout } = view;
+  const { error, ...opened } = await openSpace(mux, { name, cwd, select, tabs: layout.tabs });
   const verb = opened.action === "created" ? "Opened" : "Found";
   return {
     data: { mux: mux.name, ...opened, layout: describeLayout(layout) },
     human: formatBlock(style, formatOutcome(style, error === undefined, `${verb} space '${style.accent(name)}'${opened.action === "reused" ? " already open" : ""}`), [
       ["mux", mux.name],
       ["id", style.dim(opened.id)],
-      ["folder", folder],
+      ["cwd", cwd],
       ["tabs", opened.tabs.map((tab) => tab.name ?? style.dim(tab.id)).join(", ")],
       ["shown", opened.selected ? "yes" : style.dim("no")],
     ]),

@@ -30,12 +30,12 @@ import { atRoot, type ChangeTarget, describeBlockers, findTarget, openTarget, pl
 
 const PLAN_FLAG = { type: "boolean", summary: "Show what would happen, and change nothing" } as const;
 
-/** Opens a space for a worktree, or with `--cwd` for any folder. Keeps no record of it. */
+/** Opens a space for a worktree, or with `--cwd` for any directory. Keeps no record of it. */
 export const sessionOpen = defineCommand({
   flags: {
     ...REPO_FLAGS,
-    cwd: { type: "value", valueName: "dir", summary: "Open this folder instead of a worktree" },
-    name: { type: "value", valueName: "space", summary: "With --cwd: name of the space (default: the folder's name)" },
+    cwd: { type: "value", valueName: "dir", summary: "Open this directory instead of a worktree" },
+    name: { type: "value", valueName: "space", summary: "With --cwd: name of the space (default: the directory's name)" },
     ...LAYOUT_FLAGS,
     ...MUX_FLAGS,
     plan: PLAN_FLAG,
@@ -51,7 +51,7 @@ export const sessionOpen = defineCommand({
       });
     }
     const { mux, view, details, warnings } =
-      flags.cwd === undefined ? await worktreeView(input, args.name) : await folderView(input, flags.cwd);
+      flags.cwd === undefined ? await worktreeView(input, args.name) : await cwdView(input, flags.cwd);
     if (flags.plan) {
       const plan = await planView(mux, view);
       const blockers = plan.error === undefined ? [] : [plan.error];
@@ -98,20 +98,20 @@ async function worktreeView(input: OpenInput, name: string | undefined): Promise
   };
 }
 
-async function folderView(input: OpenInput, dir: string): Promise<ViewSource> {
+async function cwdView(input: OpenInput, dir: string): Promise<ViewSource> {
   const { flags } = input;
-  const folder = existingFolder(input, dir);
-  const name = flags.name === undefined ? basename(folder) : checkName(flags.name);
-  if (name === "") throw new BenchError("USAGE_ERROR", `${folder} has no name of its own, so bench needs '--name'.`);
+  const cwd = existingDirectory(input, dir);
+  const name = flags.name === undefined ? basename(cwd) : checkName(flags.name);
+  if (name === "") throw new BenchError("USAGE_ERROR", `${cwd} has no name of its own, so bench needs '--name'.`);
 
   const workspace = await openWorkspace(input);
   const mux = chooseMux(input, workspace.config);
   // With --layout, the repo has no say, so its config can't get in the way.
-  const repo = flags.layout === undefined ? await repoAround(workspace, folder) : null;
+  const repo = flags.layout === undefined ? await repoAround(workspace, cwd) : null;
   const layout = resolveLayout({ config: workspace.config, repo, layout: flags.layout, agent: flags.agent });
   return {
     mux,
-    view: { name, folder, select: !flags.background, layout },
+    view: { name, cwd, select: !flags.background, layout },
     details: { kind: "cwd" },
     warnings: withoutRepeats([...homeWarnings(workspace.homes), ...(repo?.warnings ?? [])]),
   };
@@ -121,7 +121,7 @@ export const sessionOpenTab = defineCommand({
   flags: {
     space: { type: "value", valueName: "id|name", summary: "Space to open the tab in" },
     name: { type: "value", valueName: "tab", summary: "Name of the tab" },
-    cwd: { type: "value", valueName: "dir", summary: "Folder the tab starts in" },
+    cwd: { type: "value", valueName: "dir", summary: "Directory the tab starts in" },
     shell: { type: "value", valueName: "command", summary: "Run this line with zsh. Without it, run what follows '--', or a plain shell" },
     select: { type: "boolean", summary: "Show the tab" },
     ensure: { type: "boolean", summary: "Use a tab that already has this name" },
@@ -138,13 +138,13 @@ export const sessionOpenTab = defineCommand({
     }
     const space = required("space", flags.space);
     const name = checkName(required("name", flags.name));
-    const folder = existingFolder(input, required("cwd", flags.cwd));
+    const cwd = existingDirectory(input, required("cwd", flags.cwd));
     if (passthrough[0] === "") throw new BenchError("USAGE_ERROR", "The command after '--' has no program.");
     const argv = flags.shell !== undefined ? shellArgv(flags.shell) : passthrough.length > 0 ? [...passthrough] : null;
-    const request = { space, name, folder, argv, select: flags.select, ensure: flags.ensure };
+    const request = { space, name, cwd, argv, select: flags.select, ensure: flags.ensure };
     const mux = chooseMux(input, openGlobalConfig(input));
     const details: Field[] = [
-      ["folder", folder],
+      ["cwd", cwd],
       ["command", argv === null ? style.dim("shell") : formatArgv(style, argv)],
     ];
 
@@ -177,7 +177,7 @@ export const sessionOpenTab = defineCommand({
     const { error, ...opened } = await openTab(mux, request);
     const verb = opened.action === "created" ? "Opened" : "Found";
     return {
-      data: { tab: { mux: mux.name, ...opened, folder, argv } },
+      data: { tab: { mux: mux.name, ...opened, cwd, argv } },
       human: formatBlock(style, formatOutcome(style, error === undefined, `${verb} tab '${style.accent(name)}' in space '${style.accent(opened.space.name ?? opened.space.id)}'`), [
         ["mux", mux.name],
         ["id", style.dim(opened.id)],
@@ -195,7 +195,7 @@ export const sessionClose = defineCommand({
     ...REPO_FLAGS,
     id: { type: "value", valueName: "space-id", summary: "Close the space with this id instead of a worktree's" },
     name: { type: "value", valueName: "space", summary: "Close the space with this name instead of a worktree's" },
-    "expect-cwd": { type: "value", valueName: "dir", summary: "With --id or --name: only close it if it is open on this folder" },
+    "expect-cwd": { type: "value", valueName: "dir", summary: "With --id or --name: only close it if it is open on this directory" },
     "if-open": { type: "boolean", summary: "Succeed when there is no such space" },
     ...MUX_FLAGS,
     plan: PLAN_FLAG,
@@ -219,7 +219,7 @@ export const sessionClose = defineCommand({
           plan: true,
           mux: mux.name,
           action,
-          space: space === undefined ? null : { id: space.id, name: space.name, folder: space.folder ?? null },
+          space: space === undefined ? null : { id: space.id, name: space.name, cwd: space.cwd ?? null },
           ...describeBlockers(blockers),
         },
         human: formatBlock(style, `${style.section("Plan:")} close space '${label}'`, [
@@ -242,7 +242,7 @@ type CloseInput = Pick<CommandInput, "env" | "cwd"> & {
   flags: FlagValues<typeof REPO_FLAGS & typeof MUX_FLAGS & typeof CONFIG_FLAGS> & { id?: string; name?: string; "expect-cwd"?: string };
 };
 
-interface SpaceToClose extends Pick<CloseRequest, "id" | "name" | "folder"> {
+interface SpaceToClose extends Pick<CloseRequest, "id" | "name" | "expectCwd"> {
   mux: MuxConnector;
   warnings: string[];
 }
@@ -251,7 +251,7 @@ interface SpaceToClose extends Pick<CloseRequest, "id" | "name" | "folder"> {
 async function worktreeSpace(input: CloseInput, name: string | undefined): Promise<SpaceToClose> {
   if (input.flags["expect-cwd"] !== undefined) {
     throw new BenchError("USAGE_ERROR", "'--expect-cwd' only works together with '--id' or '--name'.", {
-      hint: "For a worktree, bench always checks that the space is on the worktree's folder.",
+      hint: "For a worktree, bench always checks that the space is on the worktree's directory.",
     });
   }
   const target = await openTarget(input);
@@ -259,7 +259,7 @@ async function worktreeSpace(input: CloseInput, name: string | undefined): Promi
   return {
     mux: chooseMux(input, target.workspace.config),
     name: spaceName(target.repo, worktree),
-    folder: worktree.path,
+    expectCwd: worktree.path,
     warnings: withoutRepeats(target.warnings),
   };
 }
@@ -270,9 +270,9 @@ function rawSpace(input: CloseInput): SpaceToClose {
     throw new BenchError("USAGE_ERROR", "You can't use '--id' together with '--name'.", { hint: "Keep one of them." });
   }
   rejectWorktree(input, id === undefined ? "--name" : "--id");
-  // The folder can be gone already, so it doesn't have to exist.
-  const folder = expected === undefined ? undefined : canonicalPrefix(absolutePath(input, expected));
-  return { mux: chooseMux(input, openGlobalConfig(input)), id, name, folder, warnings: [] };
+  // The directory can be gone already, so it doesn't have to exist.
+  const expectCwd = expected === undefined ? undefined : canonicalPrefix(absolutePath(input, expected));
+  return { mux: chooseMux(input, openGlobalConfig(input)), id, name, expectCwd, warnings: [] };
 }
 
 /** `flag` already says what the space is, so a worktree would be a second answer. */
@@ -338,19 +338,19 @@ export const sessionCloseTab = defineCommand({
   },
 });
 
-function describeSpace(style: Style, { id, folder, tabs }: { id: string; folder?: string; tabs: { name: string | null; id: string }[] }): Field[] {
+function describeSpace(style: Style, { id, cwd, tabs }: { id: string; cwd?: string; tabs: { name: string | null; id: string }[] }): Field[] {
   return [
     ["id", style.dim(id)],
-    ["folder", folder ?? style.dim("none")],
+    ["cwd", cwd ?? style.dim("none")],
     ["tabs", tabs.map((tab) => tab.name ?? tab.id).join(", ")],
   ];
 }
 
-/** The repo a folder is in, with its settings read from the root. Null outside a repo. */
-async function repoAround(workspace: OpenedWorkspace, folder: string): Promise<ResolvedRepo | null> {
+/** The repo a directory is in, with its settings read from the root. Null outside a repo. */
+async function repoAround(workspace: OpenedWorkspace, cwd: string): Promise<ResolvedRepo | null> {
   let location: RepoLocation;
   try {
-    location = await findRepo(workspace.git, folder);
+    location = await findRepo(workspace.git, cwd);
   } catch (error) {
     if (error instanceof BenchError && error.code === "NOT_IN_GIT_REPO") return null;
     throw error;
@@ -375,8 +375,8 @@ function absolutePath({ env, cwd }: Pick<CommandInput, "env" | "cwd">, path: str
   return resolve(cwd, expanded);
 }
 
-function existingFolder(input: Pick<CommandInput, "env" | "cwd">, path: string): string {
-  const folder = canonicalPath(absolutePath(input, path));
-  if (statSync(folder, { throwIfNoEntry: false })?.isDirectory()) return folder;
-  throw new BenchError("USAGE_ERROR", `${folder} isn't a directory.`, { hint: "Pass a folder that exists." });
+function existingDirectory(input: Pick<CommandInput, "env" | "cwd">, path: string): string {
+  const cwd = canonicalPath(absolutePath(input, path));
+  if (statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) return cwd;
+  throw new BenchError("USAGE_ERROR", `${cwd} isn't a directory.`, { hint: "Pass a directory that exists." });
 }
