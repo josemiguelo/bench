@@ -87,8 +87,8 @@ export function writeError(
   }
   writeWarnings(context, warnings);
   const style = context.stderrStyle;
-  const issues = details?.issues ?? [];
-  const lines = [`${style.errorBold("error:")} ${message}`, ...issues.map((issue) => `  ${formatStyledIssue(style, issue)}`)];
+  const { issues = [], paths = [] } = details ?? {};
+  const lines = [`${style.errorBold("error:")} ${message}`, ...issues.map((issue) => `  ${formatStyledIssue(style, issue)}`), ...paths.map((path) => `  ${path}`)];
   if (hint !== undefined) lines.push(`${style.accent("hint:")} ${hint}`);
   context.io.stderr(`${lines.join("\n")}\n`);
 }

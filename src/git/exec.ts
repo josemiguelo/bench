@@ -37,7 +37,8 @@ export function createGit(env: Env): Git {
 
 /** Says why a git command failed: the first error in its stderr, or else the first line. */
 export function describeGitFailure({ stderr, exitCode }: GitResult): string {
-  const lines = stderr.trim().split("\n");
+  // Progress ends with a carriage return, so an error can follow it on the same line.
+  const lines = stderr.trim().split(/[\r\n]+/);
   const line = (lines.find((candidate) => /^(fatal|error): /.test(candidate)) ?? lines[0]!).replace(/^(fatal|error): /, "");
   return line === "" ? `git exited with code ${exitCode}` : line;
 }

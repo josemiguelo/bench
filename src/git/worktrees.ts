@@ -228,6 +228,6 @@ async function compare(git: Git, repo: InventoryRepo, head: string | null, base:
  * Runs git in exactly this directory. Without the ceiling, git would search parent directories
  * and could answer for a different repo.
  */
-function gitIn(git: Git, dir: string, args: readonly string[]): Promise<GitResult> {
+export function gitIn(git: Git, dir: string, args: readonly string[]): Promise<GitResult> {
   return gitRead(git, dir, args, { GIT_CEILING_DIRECTORIES: dirname(dir) });
 }

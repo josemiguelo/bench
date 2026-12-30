@@ -25,12 +25,13 @@ export function planRepoHooks(
   return planHooks({ phase, hooks, source, trusted }, values);
 }
 
-/** Values for the placeholders in hooks. `target` is the worktree that is added or removed. */
+/** Values for the placeholders in hooks. `target` is the worktree that is added, removed, or merged. */
 export function hookValues(
   location: RepoLocation,
   repo: ResolvedRepo,
   registered: readonly RegisteredWorktree[],
   target: Pick<RegisteredWorktree, "handle" | "path" | "branch">,
+  into?: string,
 ): HookValues {
   const { default_branch } = repo;
   const main = [...registered.filter(({ exists }) => exists), target].find(({ branch }) => branch === default_branch);
@@ -44,5 +45,6 @@ export function hookValues(
     repo: repo.name,
     branch: target.branch ?? { missing: "the worktree has no branch checked out" },
     handle: target.handle,
+    target: into ?? { missing: "only a merge has a target branch" },
   };
 }

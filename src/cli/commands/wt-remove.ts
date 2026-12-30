@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { BenchError } from "../../core/errors.ts";
 import { type HookResult, runHooks } from "../../core/hooks.ts";
 import { planRemove, type RemovePlan, runCommand } from "../../git/mutate.ts";
-import { findWorktree, listRegistered, type RegisteredWorktree } from "../../git/worktrees.ts";
+import { listRegistered } from "../../git/worktrees.ts";
 import { type CommandResult, defineCommand } from "../command.ts";
 import { formatArgv, formatBlock, formatOutcome } from "../format.ts";
 import type { Style } from "../style.ts";
@@ -11,6 +11,8 @@ import {
   CHANGE_FLAGS,
   type ChangeTarget,
   describePlan,
+  findPath,
+  findTarget,
   type HookPlan,
   lockTarget,
   openTarget,
@@ -104,22 +106,6 @@ interface Outcome {
   hooks: HookResult[];
 }
 
-/** The named worktree, or the one bench runs in. */
-function findTarget({ location }: ChangeTarget, registered: RegisteredWorktree[], name: string | undefined): RegisteredWorktree {
-  if (name !== undefined) return findWorktree(registered, name, location.root);
-  const current = registered.find(({ path, is_main }) => !is_main && path === location.worktree);
-  if (current !== undefined) return current;
-  throw new BenchError("USAGE_ERROR", "You aren't inside a linked worktree, so bench needs a <name>.", {
-    hint: "Run 'bench wt list' to see the worktrees.",
-  });
-}
-
-function findPath(registered: RegisteredWorktree[], path: string): RegisteredWorktree {
-  const match = registered.find((worktree) => worktree.path === path);
-  if (match === undefined) throw new BenchError("WORKTREE_NOT_FOUND", `${path} is no longer a worktree.`);
-  return match;
-}
-
 function reportPlan(style: Style, { repo }: ChangeTarget, plan: RemovePlan, hooks: HookPlan, blockers: BenchError[]) {
   const { worktree, command, branch } = plan;
   const { command: branchCommand, ...branchPlan } = branch;
@@ -131,14 +117,14 @@ function reportPlan(style: Style, { repo }: ChangeTarget, plan: RemovePlan, hook
       worktree,
       branch: branchPlan,
       commands,
-      ...describePlan(hooks, blockers),
+      ...describePlan([hooks], blockers),
     },
     human: formatBlock(style, `${style.section("Plan:")} remove worktree '${style.accent(worktree.handle)}' from ${style.bold(repo.name)}`, [
       ["path", worktree.path],
       ["status", formatStatus(style, worktree)],
       ["branch", formatBranchPlan(style, plan)],
       ["commands", commands.map((argv) => formatArgv(style, argv))],
-      ...planFields(style, hooks, blockers),
+      ...planFields(style, [hooks], blockers),
     ]),
   };
 }

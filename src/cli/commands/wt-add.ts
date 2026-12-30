@@ -81,13 +81,13 @@ export const wtAdd = defineCommand({
 function reportPlan(style: Style, { repo }: ChangeTarget, plan: AddPlan, hooks: HookPlan, blockers: BenchError[]) {
   const { blockers: _, command, ...worktree } = plan;
   return {
-    data: { repo: summarize(repo), plan: true, worktree, commands: [command], ...describePlan(hooks, blockers) },
+    data: { repo: summarize(repo), plan: true, worktree, commands: [command], ...describePlan([hooks], blockers) },
     human: formatBlock(style, `${style.section("Plan:")} add worktree '${style.accent(plan.handle)}' to ${style.bold(repo.name)}`, [
       ["path", plan.path],
       ["branch", `${style.accent(plan.branch)} ${style.dim(`(${plan.existing ? "existing" : "new"})`)}`],
       ...(plan.base === null ? [] : [["base", `${plan.base} ${plan.base_oid === null ? style.error("(not found)") : style.dim(`(${plan.base_oid})`)}`] as const]),
       ["commands", [formatArgv(style, command)]],
-      ...planFields(style, hooks, blockers),
+      ...planFields(style, [hooks], blockers),
     ]),
   };
 }

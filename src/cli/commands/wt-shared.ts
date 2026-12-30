@@ -1,9 +1,9 @@
 import type { HookPhase } from "../../config/schema.ts";
-import type { BenchError } from "../../core/errors.ts";
+import { BenchError } from "../../core/errors.ts";
 import type { HookResult, PlannedHook } from "../../core/hooks.ts";
 import { resolveStateDir, withRepoLock } from "../../core/lock.ts";
 import type { RepoLocation } from "../../git/repo.ts";
-import type { RegisteredWorktree } from "../../git/worktrees.ts";
+import { findWorktree, type RegisteredWorktree } from "../../git/worktrees.ts";
 import { hookValues, planRepoHooks } from "../../repos/hooks.ts";
 import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
 import { locateTarget } from "../../repos/target.ts";
@@ -16,7 +16,7 @@ import { CONFIG_FLAGS, homeWarnings, type OpenedWorkspace, openWorkspace, REPO_F
 
 /** Flags for every command that changes worktrees. */
 export const CHANGE_FLAGS = {
-  "skip-hooks": { type: "boolean", summary: "Don't run your hooks, not even the ones that guard a removal" },
+  "skip-hooks": { type: "boolean", summary: "Don't run your hooks, not even the ones that guard the change" },
   plan: { type: "boolean", summary: "Show what would happen, and change nothing" },
   ...REPO_FLAGS,
   ...CONFIG_FLAGS,
@@ -43,6 +43,22 @@ export async function openTarget(input: ChangeInput): Promise<ChangeTarget> {
   return { workspace, location, repo, warnings: [...homeWarnings(homes), ...repo.warnings] };
 }
 
+/** The named worktree, or the one bench runs in. */
+export function findTarget({ location }: ChangeTarget, registered: RegisteredWorktree[], name: string | undefined): RegisteredWorktree {
+  if (name !== undefined) return findWorktree(registered, name, location.root);
+  const current = registered.find(({ path, is_main }) => !is_main && path === location.worktree);
+  if (current !== undefined) return current;
+  throw new BenchError("USAGE_ERROR", "You aren't inside a linked worktree, so bench needs a <name>.", {
+    hint: "Run 'bench wt list' to see the worktrees.",
+  });
+}
+
+export function findPath(registered: readonly RegisteredWorktree[], path: string): RegisteredWorktree {
+  const match = registered.find((worktree) => worktree.path === path);
+  if (match === undefined) throw new BenchError("WORKTREE_NOT_FOUND", `${path} is no longer a worktree.`);
+  return match;
+}
+
 /** Holds the repo's lock during `work`. */
 export function lockTarget<T>({ location }: ChangeTarget, { env, cwd }: ChangeInput, work: () => Promise<T>): Promise<T> {
   return withRepoLock(resolveStateDir(env, cwd), location.common_dir, work);
@@ -62,18 +78,20 @@ export function planPhase(
   phase: HookPhase,
   registered: readonly RegisteredWorktree[],
   worktree: Pick<RegisteredWorktree, "handle" | "path" | "branch">,
+  /** The branch a merge goes into. */
+  into?: string,
 ): HookPlan {
-  const values = hookValues(location, repo, registered, worktree);
+  const values = hookValues(location, repo, registered, worktree, into);
   const { hooks, errors } = planRepoHooks(workspace, location, repo, phase, values);
   const skipped = flags["skip-hooks"];
   return { phase, skipped, hooks, blockers: skipped ? [] : errors };
 }
 
 /** What every `--plan` reports besides the plan itself. */
-export function describePlan(hooks: HookPlan, blockers: readonly BenchError[]) {
+export function describePlan(phases: readonly HookPlan[], blockers: readonly BenchError[]) {
   return {
-    hooks: hooks.hooks,
-    skip_hooks: hooks.skipped,
+    hooks: phases.flatMap(({ hooks }) => hooks),
+    skip_hooks: phases.some(({ skipped }) => skipped),
     can_proceed: blockers.length === 0,
     blockers: blockers.map(({ code, message, hint, details }) => ({
       code,
@@ -84,9 +102,9 @@ export function describePlan(hooks: HookPlan, blockers: readonly BenchError[]) {
   };
 }
 
-export function planFields(style: Style, { phase, skipped, hooks }: HookPlan, blockers: readonly BenchError[]): Field[] {
+export function planFields(style: Style, phases: readonly HookPlan[], blockers: readonly BenchError[]): Field[] {
   return [
-    [
+    ...phases.map(({ phase, skipped, hooks }): Field => [
       `${phase} hooks${skipped ? " (skipped)" : ""}`,
       hooks.map(({ name, argv, source, trusted, timeout_ms, fail_closed }) => {
         const notes = [
@@ -97,14 +115,17 @@ export function planFields(style: Style, { phase, skipped, hooks }: HookPlan, bl
         ];
         return `${name === undefined ? "" : `${style.bold(name)}: `}${formatArgv(style, argv)} ${formatNotes(style, notes)}`;
       }),
-    ],
+    ]),
     ["can proceed", formatOutcome(style, blockers.length === 0, blockers.length === 0 ? style.ok("yes") : style.error("no"))],
     ...(blockers.length === 0
       ? []
       : [
           [
             "blockers",
-            blockers.map(({ code, message }) => formatOutcome(style, false, `${style.errorBold(code)}: ${message}`)),
+            blockers.flatMap(({ code, message, details }) => [
+              formatOutcome(style, false, `${style.errorBold(code)}: ${message}`),
+              ...(details?.paths ?? []).map((path) => `    ${path}`),
+            ]),
           ] satisfies Field,
         ]),
   ];

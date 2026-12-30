@@ -17,7 +17,7 @@ Scripts can rely on everything here.
 | | stdout | stderr |
 | --- | --- | --- |
 | Success | Result as text | `warning: <message>` for each problem that didn't stop the command |
-| Error | | `error: <message>`, then one indented line per config issue, then `hint: <hint>` if there is one |
+| Error | | `error: <message>`, then one indented line per config issue or file in the way, then `hint: <hint>` if there is one |
 | Partial failure | Result as text | Warnings, then `error: <message>` |
 | Success with `--json` | JSON envelope | |
 | Error with `--json` | JSON envelope | |
@@ -63,7 +63,7 @@ bench removes escape codes from hook output when it prints it as text. In `--jso
 - `data` can also appear next to `error`, when only part of the command failed. It then holds everything that worked.
 - `warnings` is a list of strings. It is absent when there are none.
 - `hint` is absent when there is nothing to suggest.
-- `details` is present only when an error has more to report. See [Config errors](#config-errors).
+- `details` is present only when an error has more to report: `issues` for [config errors](#config-errors), or `paths`, the files in the way of a merge.
 - `--help` returns `{ "help": "<text>" }` as `data`. `--version` returns `{ "version": "<version>" }`.
 - Match on `code`. The wording of `message` and `hint` can change.
 
@@ -81,6 +81,8 @@ Fields that aren't set are absent.
 | `wt show` | `repo` and `worktree` |
 | `wt add` | `repo`, `created`, `worktree`, `hooks[]` (results) |
 | `wt add --plan` | `repo`, `plan` (always `true`), `worktree` (`handle`, `path`, `branch`, `existing`, `base`, `base_oid`), and the [plan fields](#plans) |
+| `wt merge` | `repo`, `merged`, `already_up_to_date`, `rebased`, `source` (`handle`, `path`, `branch`, `old_oid`, `new_oid`), `target` (`branch`, `worktree` or null, `old_oid`, `new_oid`), `commits[]` (`oid`, `subject`, newest first), `unrelated_target_changes[]` (paths), `hooks[]` (results of both phases) |
+| `wt merge --plan` | `repo`, `plan` (always `true`), `source` (`handle`, `path`, `branch`, `oid`), `target` (`branch`, `oid`, `worktree` or null), `already_up_to_date`, `needs_rebase`, `commits[]`, `unrelated_target_changes[]`, and the [plan fields](#plans) |
 | `wt remove` | `repo`, `worktree` as it was before the removal, `removed`, `branch` (`name`, `deleted`), `hooks[]` (results) |
 | `wt remove --plan` | `repo`, `plan` (always `true`), `worktree`, `branch` (`name`, `action`: `keep` or `delete`, `merged`: true, false, or null), and the [plan fields](#plans) |
 
@@ -119,6 +121,8 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 `data` appears next to `error` once hooks or git have run, and says what happened:
 
 - `wt add` with a failed `post_add` hook: the worktree exists, `created` is true.
+- `wt merge` with a failed `pre_merge` hook, or a new blocker after the rebase or the hooks: `merged` is false. `rebased` says whether the branch was rebased. It stays rebased.
+- `wt merge` with a failed `post_merge` hook: `merged` is true. The target has moved.
 - `wt remove` with a failed `pre_remove` hook, or a new blocker after the hooks: `removed` is false.
 - `wt remove --delete-branch` when git can't delete the branch: `removed` is true, `branch.deleted` is false.
 
@@ -158,7 +162,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `AMBIGUOUS_REPO` | 1 | The `--repo` name stands for more than one repo |
 | `WORKTREE_NOT_FOUND` | 1 | No worktree has this directory name or branch |
 | `AMBIGUOUS_WORKTREE` | 1 | The name matches more than one worktree |
-| `GIT_ERROR` | 1 | git is missing, can't read the repo, or refuses the change. Also: `wt add` in a repo that isn't bare, and removing a locked worktree |
+| `GIT_ERROR` | 1 | git is missing, can't read the repo, or refuses the change. Also: `wt add` in a repo that isn't bare, and a worktree that is locked or has no branch to merge |
 | `LOCKED` | 1 | Another bench command is changing this repo, or left its lock behind |
 | `HOOK_FAILED` | 1 | A hook with `fail_closed` failed, or a hook needs a value bench doesn't have |
 | `UNTRUSTED_HOOK` | 1 | The repo's `.bench.toml` sets hooks, and the repo isn't in `trusted_roots` |
@@ -167,7 +171,10 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `UNMERGED_BRANCH` | 1 | The branch isn't merged into the default branch, git would refuse to delete it, or bench can't tell |
 | `WORKTREE_EXISTS` | 1 | The path is taken, or the branch is already checked out |
 | `BRANCH_EXISTS` | 1 | The new branch already exists |
-| `BRANCH_NOT_FOUND` | 1 | The branch or the base doesn't exist |
+| `BRANCH_NOT_FOUND` | 1 | The branch, base, or merge target doesn't exist |
+| `DIRTY_TARGET` | 1 | The merge target has staged changes, has files the merge would touch, is being rebased, or bench can't tell |
+| `NOT_FAST_FORWARD` | 1 | The target has commits the branch doesn't have, and `--ff-only` is set. Or the target moved while bench was working |
+| `MERGE_CONFLICT` | 1 | The rebase stopped, usually on a conflict. bench undid it |
 | `NOT_IMPLEMENTED` | 1 | The command is planned but not available yet |
 | `INTERNAL_ERROR` | 1 | bench hit a bug |
 

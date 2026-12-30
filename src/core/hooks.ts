@@ -19,7 +19,7 @@ export interface HookSet {
   trusted: boolean;
 }
 
-export const PLACEHOLDERS = ["worktree", "main", "bare_path", "repo", "branch", "handle"] as const;
+export const PLACEHOLDERS = ["worktree", "main", "bare_path", "repo", "branch", "handle", "target"] as const;
 
 /** What each placeholder stands for. A null value has a reason, and fails a hook that uses it. */
 export type HookValues = Record<(typeof PLACEHOLDERS)[number], string | { missing: string }>;

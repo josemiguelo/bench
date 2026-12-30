@@ -6,6 +6,7 @@ bench wt show <name>            # one of its worktrees in full
 bench wt list -R <path|name>    # another repo
 bench wt list --all             # every repo your config names
 bench wt add <name>             # create a worktree
+bench wt merge <name>           # merge its branch
 bench wt remove <name>          # remove one
 ```
 
@@ -51,6 +52,48 @@ bench wt add fix --plan                         # show what would happen
 
 Then bench runs your [`post_add` hooks](config.md#hooks) in the new worktree. If one fails, bench exits 1 and the worktree stays.
 
+## Merge a worktree
+
+```sh
+bench wt merge fix               # into the default branch
+bench wt merge                   # the worktree you are in
+bench wt merge fix --into dev    # into another local branch
+bench wt merge fix --ff-only     # never rebase
+bench wt merge fix --plan        # show what would happen
+```
+
+bench goes through these steps, and stops at the first problem:
+
+1. **Check** the source and the target.
+2. **Rebase** the branch onto the target, in its own worktree, if the target has new commits. With `--ff-only`, bench refuses instead with `NOT_FAST_FORWARD`.
+3. **Run your [`pre_merge` hooks](config.md#hooks)** on exactly the commits that will land.
+4. **Move the target forward.** This is always a fast-forward.
+5. **Run your `post_merge` hooks.**
+
+If the target already has every commit, bench says so, runs no hooks, and exits 0. It still refuses a dirty source, so you don't take uncommitted work for merged.
+
+bench never commits for you, squashes, stashes, fetches, or pushes. It never removes the worktree or the branch.
+
+| bench refuses | Because |
+| --- | --- |
+| A source with uncommitted changes, untracked files, or an unknown status | They wouldn't be merged |
+| A target worktree with staged changes, or an unknown status | They could end up in the wrong commit |
+| A target worktree with uncommitted files the merge touches | They would be lost. bench lists them |
+| Ignored files, such as `.env`, that an incoming commit also has | Git would overwrite them without asking |
+| A worktree that is locked, has no branch checked out, or is in the middle of a rebase | Finish or unlock it first |
+
+Other uncommitted changes in the target's worktree stay as they are. bench lists them as unrelated changes.
+
+**The rebase**
+
+- It gives the branch's commits new IDs. If you pushed the branch, use `--ff-only`, or push it again with `--force-with-lease`.
+- It drops merge commits and replays the commits they brought in. bench warns you.
+- On a conflict, bench undoes the rebase, lists the files, and exits 1 with `MERGE_CONFLICT`. `--plan` can't foresee conflicts.
+- If a `pre_merge` hook fails after it, the branch stays rebased. The target doesn't move.
+- If you interrupt bench during the rebase, it can stay open. Run `git rebase --abort` in that worktree.
+
+bench checks everything again after the hooks. If they left files behind, added commits, or the target moved, the merge doesn't happen.
+
 ## Remove a worktree
 
 ```sh
@@ -77,7 +120,7 @@ bench wt remove fix --plan            # show what would happen
 
 ## Locks
 
-While `add` or `remove` works, it locks the repo, so a second bench command fails with `LOCKED` instead of waiting. `--plan` takes no lock. Other tools, such as git itself, don't see the lock.
+While `add`, `merge`, or `remove` works, it locks the repo, so a second bench command fails with `LOCKED` instead of waiting. `--plan` takes no lock. Other tools, such as git itself, don't see the lock.
 
 Locks are in `locks/` in the first of these:
 

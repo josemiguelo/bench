@@ -132,7 +132,7 @@ describe("help and version", () => {
   );
 
   test("shows the group's help for a command", async () => {
-    const { exitCode, stdout } = await run("wt", "merge", "--help");
+    const { exitCode, stdout } = await run("wt", "open", "--help");
     expect(exitCode).toBe(0);
     expect(stdout).toContain("Usage: bench wt <command>");
   });
@@ -176,7 +176,7 @@ describe("--json", () => {
     [["--bogus", "--json"], "bench", "UNKNOWN_FLAG", 2],
     [["--json", "nope"], "bench", "UNKNOWN_COMMAND", 2],
     [["wt", "nope", "--json"], "wt", "UNKNOWN_COMMAND", 2],
-    [["wt", "merge", "--bogus", "--json"], "wt merge", "UNKNOWN_FLAG", 2],
+    [["wt", "open", "--bogus", "--json"], "wt open", "UNKNOWN_FLAG", 2],
     [["wt", "--json"], "wt", "USAGE_ERROR", 2],
     [["--help=yes", "--json"], "bench", "UNEXPECTED_FLAG_VALUE", 2],
     [["session", "add-repo", "--json"], "session add-repo", "NOT_IMPLEMENTED", 1],
@@ -188,7 +188,7 @@ describe("--json", () => {
   });
 
   test("leaves out hint when there is none", async () => {
-    const { stdout } = await run("wt", "merge", "--json");
+    const { stdout } = await run("wt", "open", "--json");
     expect(Object.keys(JSON.parse(stdout).error)).toEqual(["code", "message"]);
   });
 
@@ -402,7 +402,7 @@ Repos:
     [["config", "show", "--", "extra"], "USAGE_ERROR"],
     [["config", "show", "--config-dir"], "MISSING_FLAG_VALUE"],
     [["--config-dir", "x", "config", "show"], "UNKNOWN_FLAG"],
-    [["wt", "merge", "--config-dir", "x"], "UNKNOWN_FLAG"],
+    [["wt", "open", "--config-dir", "x"], "UNKNOWN_FLAG"],
   ])("exits 2 for %j", async (argv, code) => {
     const { exitCode, stdout } = await run("--json", ...argv);
     expect(exitCode).toBe(2);
@@ -1116,11 +1116,223 @@ describe("wt remove", () => {
   });
 });
 
+describe("wt merge", () => {
+  let count = 0;
+  /** A repo with a worktree `feature` that is one commit ahead of main. */
+  const newRepo = () => {
+    const repo = new RepoFixture(join(scratch, `merge-${++count}`));
+    repo.add("feature", "main");
+    repo.commit("feature", "feature.txt");
+    return repo;
+  };
+  const oid = (repo: RepoFixture, ref: string) => git(repo.path, "rev-parse", ref);
+  const mergeIn = async (cwd: string, ...argv: string[]) => {
+    const { exitCode, stdout, stderr } = await runIn(cwd, ENV, "wt", "merge", ...argv, "--json");
+    expect(stderr).toBe("");
+    return { exitCode, ...JSON.parse(stdout) };
+  };
+  const merge = (repo: RepoFixture, ...argv: string[]) => mergeIn(repo.path, ...argv);
+  const hookConfig = (repo: RepoFixture, hooks: string) =>
+    writeConfig(`${repo.path.split("/").pop()}-hooks`, { "config.toml": `[repos.app]\npath = "${repo.path}"\n${hooks}` });
+  /** A hook that prints where main is, and whether the branch contains it. */
+  const probe = (repo: RepoFixture, exit = 0) =>
+    `[{ name = "probe", argv = ["sh", "-c", 'git -C "$1" rev-parse main; git merge-base --is-ancestor main HEAD && echo on-top; pwd; exit ${exit}', "sh", "{{bare_path}}"] }]`;
+
+  test("fast-forwards the default branch, and keeps the worktree and branch", async () => {
+    const repo = newRepo();
+    const [before, feature] = [oid(repo, "main"), oid(repo, "feature")];
+    const { exitCode, stdout, stderr } = await runIn(repo.path, ENV, "wt", "merge", "feature");
+    expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+    expect(stdout).toBe(`✔ Merged 'feature' into 'main' in ${repo.path.split("/").pop()}
+  source:  feature ${feature} (unchanged)
+  target:  main ${before} -> ${feature}
+  commits: 1 commit
+`);
+    expect(oid(repo, "main")).toBe(feature);
+    expect(existsSync(join(repo.worktree("main"), "feature.txt"))).toBe(true);
+    expect(git(repo.worktree("main"), "status", "--porcelain")).toBe("");
+    expect(existsSync(join(repo.worktree("feature"), "feature.txt"))).toBe(true);
+    expect(git(repo.worktree("feature"), "symbolic-ref", "HEAD")).toBe("refs/heads/feature");
+    expect(readdirSync(join(STATE, "locks"))).toEqual([]);
+
+    expect(await merge(repo, "feature")).toMatchObject({
+      ok: true,
+      data: { merged: false, already_up_to_date: true, rebased: false, commits: [], hooks: [] },
+    });
+  });
+
+  test("without a name, merges the worktree it runs in; --into picks another branch", async () => {
+    const repo = newRepo();
+    git(repo.path, "branch", "dev", "main");
+    const main = oid(repo, "main");
+    const result = await mergeIn(repo.worktree("feature"), "--into", "dev");
+    expect(result).toMatchObject({ ok: true, data: { merged: true, target: { branch: "dev", worktree: null, old_oid: main } } });
+    expect([oid(repo, "dev"), oid(repo, "main")]).toEqual([oid(repo, "feature"), main]);
+    expect((await mergeIn(repo.worktree("feature"))).data.target.branch).toBe("main");
+  });
+
+  test("without a name, refuses a bare root and a normal clone", async () => {
+    const clone = join(scratch, "merge-clone");
+    git(scratch, "clone", "--quiet", newRepo().path, clone);
+    for (const cwd of [newRepo().path, clone]) {
+      expect(await mergeIn(cwd)).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR", message: expect.stringContaining("<name>") } });
+    }
+  });
+
+  test("rebases first when the target moved, and runs pre_merge on the result before the target moves", async () => {
+    const repo = newRepo();
+    const old = oid(repo, "feature");
+    const main = repo.commit("main", "main.txt");
+    const config = hookConfig(repo, `hooks.pre_merge = ${probe(repo)}\nhooks.post_merge = ${probe(repo)}`);
+    const { ok, data } = await merge(repo, "feature", "--config-dir", config);
+    const landed = oid(repo, "main");
+    expect(ok).toBe(true);
+    expect(data).toMatchObject({
+      merged: true,
+      rebased: true,
+      source: { old_oid: old, new_oid: landed },
+      target: { old_oid: main, new_oid: landed },
+      commits: [{ oid: landed, subject: "feature.txt" }],
+      hooks: [
+        { phase: "pre_merge", stdout: `${main}\non-top\n${repo.worktree("feature")}\n` },
+        { phase: "post_merge", stdout: `${landed}\non-top\n${repo.worktree("feature")}\n` },
+      ],
+    });
+    expect(oid(repo, "main~1")).toBe(main);
+    expect(oid(repo, "feature")).toBe(landed);
+  });
+
+  test("a failing pre_merge hook keeps the target where it was, also after a rebase", async () => {
+    const repo = newRepo();
+    const main = repo.commit("main", "main.txt");
+    const config = hookConfig(repo, `hooks.pre_merge = ${probe(repo, 1)}`);
+    const result = await merge(repo, "feature", "--config-dir", config);
+    expect(result).toMatchObject({
+      exitCode: 1,
+      data: { merged: false, rebased: true, target: { old_oid: main, new_oid: main }, hooks: [{ status: "failed" }] },
+      error: { code: "HOOK_FAILED" },
+    });
+    expect(oid(repo, "main")).toBe(main);
+    const human = await runIn(repo.path, ENV, "wt", "merge", "feature", "--config-dir", config);
+    expect(human.stdout).toStartWith("✖ Didn't merge 'feature' into 'main'\n");
+    expect((await merge(repo, "feature", "--config-dir", config, "--skip-hooks")).data).toMatchObject({ merged: true, hooks: [] });
+  });
+
+  test("a failing post_merge hook reports that the merge landed", async () => {
+    const repo = newRepo();
+    const feature = oid(repo, "feature");
+    const config = hookConfig(repo, 'hooks.post_merge = [{ argv = ["sh", "-c", "echo $1; exit 2", "sh", "{{branch}}>{{target}}"] }]');
+    expect(await merge(repo, "feature", "--config-dir", config)).toMatchObject({
+      exitCode: 1,
+      ok: false,
+      data: {
+        merged: true,
+        rebased: false,
+        target: { new_oid: feature },
+        commits: [{ oid: feature }],
+        hooks: [{ phase: "post_merge", exit_code: 2, stdout: "feature>main\n" }],
+      },
+      error: { code: "HOOK_FAILED" },
+    });
+    expect(oid(repo, "main")).toBe(feature);
+  });
+
+  test.each([
+    ["commits", "echo x > x; git add x; git commit -qm x", "HOOK_FAILED"],
+    ["leaves files", "touch left-behind", "DIRTY_WORKTREE"],
+    ["moves the target", 'git -C "$(git worktree list --porcelain | grep all_worktrees/main | cut -d" " -f2)" commit -q --allow-empty -m moved', "NOT_FAST_FORWARD"],
+  ])("refuses when a pre_merge hook %s", async (_, script, code) => {
+    const repo = newRepo();
+    const config = hookConfig(repo, `hooks.pre_merge = [{ argv = ["sh", "-c", '${script}'] }]`);
+    expect(await merge(repo, "feature", "--ff-only", "--config-dir", config)).toMatchObject({
+      exitCode: 1,
+      data: { merged: false, hooks: [{ status: "ok" }] },
+      error: { code },
+    });
+    expect(git(repo.path, "log", "--format=%s", "main")).not.toContain("feature.txt");
+  });
+
+  test("untrusted hooks of either phase block everything, and a branch can't drop hooks", async () => {
+    const repo = newRepo();
+    const bench = (text: string) => writeFiles(repo.worktree("main"), { ".bench.toml": text });
+    const main = repo.commit("main", "main.txt");
+    for (const phase of ["pre_merge", "post_merge"]) {
+      bench(`hooks.${phase} = [{ argv = ["true"] }]`);
+      const refused = await merge(repo, "feature");
+      expect(refused).toMatchObject({ exitCode: 1, error: { code: "UNTRUSTED_HOOK" } });
+      expect(refused).not.toHaveProperty("data");
+    }
+    bench("[hooks]\npre_merge = []");
+    const own = hookConfig(repo, 'hooks.pre_merge = [{ argv = ["false"] }]');
+    expect((await merge(repo, "feature", "--config-dir", own)).error.code).toBe("UNTRUSTED_HOOK");
+    expect(oid(repo, "main")).toBe(main);
+
+    // The branch has no .bench.toml, but the one at the repo's root counts.
+    bench('hooks.pre_merge = [{ argv = ["false"] }]');
+    const trusting = writeConfig("trusting-merge", { "config.toml": 'trusted_roots = ["~"]' });
+    expect((await mergeIn(repo.worktree("feature"), "--config-dir", trusting)).error.code).toBe("HOOK_FAILED");
+    expect(oid(repo, "main")).toBe(main);
+  });
+
+  test("--plan changes nothing", async () => {
+    const repo = newRepo();
+    writeFiles(repo.worktree("main"), { "state file.json": "{}" });
+    const main = repo.commit("main", "main.txt");
+    const feature = oid(repo, "feature");
+    const config = hookConfig(repo, 'hooks.pre_merge = [{ name = "check", argv = ["touch", "{{worktree}}/{{target}}"] }]');
+    const env = { ...ENV, BENCH_STATE_DIR: join(scratch, "never") };
+    const before = snapshot(repo.path);
+    const { exitCode, stdout } = await runIn(repo.path, env, "wt", "merge", "feature", "--plan", "--config-dir", config);
+    const [path, target] = [repo.worktree("feature"), repo.worktree("main")];
+    expect(exitCode).toBe(0);
+    expect(stdout).toBe(`Plan: merge 'feature' into 'main' in app
+  source:            feature (${feature})
+  source path:       ${path}
+  target:            main (${main})
+  target path:       ${target}
+  commits (1):
+    ${feature.slice(0, 10)} feature.txt
+  rebase:            needed, 'main' has new commits
+  unrelated changes:
+    state file.json
+  commands:
+    ["git", "-C", "${path}", "-c", "rebase.autoStash=false", "-c", "rebase.autoSquash=false", "-c", "rebase.updateRefs=false", "-c", "rebase.rebaseMerges=false", "rebase", "refs/heads/main"]
+    ["git", "-C", "${target}", "merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", "refs/heads/feature"]
+  pre_merge hooks:
+    check: ["touch", "${path}/main"] (from ${config}/config.toml, trusted, fail_closed true)
+  post_merge hooks:  none
+  can proceed:       ✔ yes
+`);
+    const blocked = JSON.parse((await runIn(repo.path, env, "wt", "merge", "feature", "--plan", "--ff-only", "--json")).stdout);
+    expect(blocked).toMatchObject({ ok: true, data: { can_proceed: false, needs_rebase: true, blockers: [{ code: "NOT_FAST_FORWARD" }] } });
+    expect(snapshot(repo.path)).toEqual(before);
+    expect(existsSync(env.BENCH_STATE_DIR)).toBe(false);
+  });
+
+  test("lists the files in the way as text and JSON", async () => {
+    const repo = newRepo();
+    writeFiles(repo.worktree("main"), { "feature.txt": "mine" });
+    const human = await runIn(repo.path, ENV, "wt", "merge", "feature");
+    expect(human.stderr).toContain(`files that aren't committed in ${repo.worktree("main")}.\n  feature.txt\nhint: `);
+    expect((await merge(repo, "feature")).error).toMatchObject({ code: "DIRTY_TARGET", details: { paths: ["feature.txt"] } });
+    const plan = await runIn(repo.path, ENV, "wt", "merge", "feature", "--plan");
+    expect(plan.stdout).toMatch(/✖ DIRTY_TARGET: .*\n +feature\.txt\n$/);
+  });
+
+  test("refuses a repo another command is changing", async () => {
+    const repo = newRepo();
+    await withRepoLock(STATE, repo.path, async () => {
+      expect(await merge(repo, "feature")).toMatchObject({ exitCode: 1, error: { code: "LOCKED" } });
+      expect((await merge(repo, "feature", "--plan")).ok).toBe(true);
+    });
+  });
+});
+
 describe("smoke", () => {
   test.each([
     [["--version", "--json"], 0, { ok: true, data: { version: pkg.version } }],
     [["--bogus", "--json"], 2, { ok: false, error: { code: "UNKNOWN_FLAG" } }],
-    [["wt", "merge", "--json"], 1, { ok: false, error: { code: "NOT_IMPLEMENTED" } }],
+    [["wt", "open", "--json"], 1, { ok: false, error: { code: "NOT_IMPLEMENTED" } }],
     [["config", "show", "--config-dir", VALID, "--json"], 0, { ok: true, data: { homes: [{ id: "hq" }] } }],
     [["config", "validate", "--config-dir", VALID, "--json"], 0, { ok: true, data: { valid: true } }],
     [["config", "validate", "--config-dir", INVALID, "--json"], 1, { ok: false, error: { code: "CONFIG_ERROR" } }],

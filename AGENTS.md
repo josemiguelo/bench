@@ -35,6 +35,7 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/git/repo.ts` | Finding the repo around a path |
 | `src/git/worktrees.ts` | Read-only worktree inventory and lookup |
 | `src/git/mutate.ts` | Planning worktree changes, and running the planned git commands |
+| `src/git/merge.ts` | Planning a merge, and its rebase and fast-forward |
 | `src/repos/workspace.ts` | Finding `.bench.toml`, loading homes, trust |
 | `src/repos/resolve.ts` | Applying config layers to a repo, default branch |
 | `src/repos/target.ts` | `--repo` and `--all` lookup |
@@ -62,6 +63,7 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - Every git call that reads goes through `gitRead`. Only `runCommand` in `src/git/mutate.ts` changes a repo, and it runs exactly the command `--plan` shows. Nothing prunes or fetches.
 - Commands that change a repo hold its lock, and plan inside it. `--plan` takes no lock and writes nothing. Tests compare snapshots of the disk.
 - Commands that change a repo read its config from the root, never from the current worktree, so guards don't depend on where you run them.
+- Commands that move branches turn off git settings that stash, squash, or move other branches. Git also overwrites ignored files silently, so check for them first.
 - Guards fail closed. Never skip a hook silently, and never run one from an untrusted `.bench.toml`.
 - `src/cli/` never imports from `src/main.ts`.
 - Only `src/cli/output.ts` writes to stdout or stderr, always through `CliIo`.

@@ -14,6 +14,7 @@ const VALUES: HookValues = {
   repo: "app",
   branch: "{{repo}}",
   handle: "h",
+  target: { missing: "there is none" },
 };
 const set = (argv: string[], extra: Partial<HookSpec> = {}, trusted = true) => ({
   phase: "pre_remove",

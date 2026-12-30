@@ -2,7 +2,7 @@
 
 bench is a CLI for your git worktrees, terminal views, and coding-agent sessions. It ships as one binary with no runtime dependencies and runs on Linux and macOS.
 
-**Status:** early. `bench config` and `bench wt` `list`, `show`, `add`, and `remove` work. The other commands below are mapped out but not available yet: running one exits 1 with `NOT_IMPLEMENTED`.
+**Status:** early. `bench config` and `bench wt` `list`, `show`, `add`, `merge`, and `remove` work. The other commands below are mapped out but not available yet: running one exits 1 with `NOT_IMPLEMENTED`.
 
 ## Explicit over hidden
 
@@ -50,6 +50,15 @@ bench wt remove fix --delete-branch
 
 bench never removes the default or a protected branch. It refuses to remove uncommitted work or an unmerged branch unless you say so, and your own hooks can guard a removal. [docs/worktrees.md](docs/worktrees.md#remove-a-worktree) has the rules.
 
+## Merge a worktree
+
+```sh
+bench wt merge fix --plan          # see what would happen
+bench wt merge fix                 # into the default branch
+```
+
+bench rebases the branch if the target has new commits, runs your `pre_merge` hooks on the result, and then fast-forwards the target. It never squashes, stashes, or pushes, and it keeps the worktree and branch. [docs/worktrees.md](docs/worktrees.md#merge-a-worktree) has the rules.
+
 ## Configure
 
 Config is optional. A repo can carry its own settings in `.bench.toml`:
@@ -93,6 +102,6 @@ bun run typecheck
 ## Docs
 
 - [Configuration](docs/config.md): global and repo config, homes, layouts, hooks, trust
-- [Worktrees](docs/worktrees.md): what `bench wt` reports, and how it adds and removes worktrees
+- [Worktrees](docs/worktrees.md): what `bench wt` reports, and how it adds, merges, and removes worktrees
 - [CLI contract](docs/cli-contract.md): exit codes, JSON output, flag rules, error codes
 - [AGENTS.md](AGENTS.md): repo layout and conventions for contributors and coding agents

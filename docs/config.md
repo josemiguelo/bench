@@ -125,7 +125,7 @@ argv = ["bun", "test"]
 - **In a worktree or a normal clone:** the file in that worktree, committed or not. If it has none, the repo has none.
 - **In a bare repo, or through a home or member name:** the file in `<repo>/<worktree_dir>/<default branch>`. If there is none, the one committed at `HEAD`.
 
-`bench wt add` and `bench wt remove` always use the second rule in a bare repo, and the main worktree's file in a normal clone. The same hooks and protected refs then apply wherever you run them.
+`bench wt add`, `merge`, and `remove` always use the second rule in a bare repo, and the main worktree's file in a normal clone. The same hooks and protected refs then apply wherever you run them.
 
 For the second case, `worktree_dir` and the default branch come from your global config, then from the repo's `HEAD`. bench can't use `.bench.toml` to find `.bench.toml`.
 
@@ -185,7 +185,7 @@ Each phase takes a list of hooks, in order: `post_add`, `pre_merge`, `pre_remove
 | `timeout_ms` | whole number above 0 | none | Time limit in milliseconds |
 | `fail_closed` | boolean | `true` | Whether a failing hook stops the operation |
 
-`bench wt add` runs `post_add` in the new worktree. `bench wt remove` runs `pre_remove` in the worktree before it removes anything. bench checks the merge hooks but doesn't run them yet.
+`bench wt add` runs `post_add` in the new worktree. `bench wt remove` runs `pre_remove` in the worktree before it removes anything. `bench wt merge` runs `pre_merge` after the rebase and before the target moves, and `post_merge` after it moved. Both run in the worktree of the merged branch, and neither runs when there is nothing to merge.
 
 Hooks run one after the other, without a shell and without input. bench shows their output when they are done. The first one that fails stops the rest, unless it has `fail_closed = false`: then bench warns and goes on. A program that is missing or too slow counts as failed. On a timeout, bench also ends what the hook started.
 
@@ -199,6 +199,7 @@ Arguments can contain placeholders:
 | `{{repo}}` | Name of the repo |
 | `{{branch}}` | Branch of the worktree |
 | `{{handle}}` | Directory name of the worktree |
+| `{{target}}` | Branch the merge goes into. Only merge hooks have it |
 
 ```toml
 [[hooks.pre_remove]]

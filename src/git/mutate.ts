@@ -220,7 +220,7 @@ export async function runCommand(git: Git, command: readonly string[], action: s
   return new BenchError("GIT_ERROR", `git couldn't ${action}: ${describeGitFailure(result)}.`);
 }
 
-function gitCommand({ common_dir }: RepoLocation, ...args: string[]): string[] {
+export function gitCommand({ common_dir }: RepoLocation, ...args: string[]): string[] {
   return ["git", "-C", common_dir, ...args];
 }
 
@@ -228,7 +228,7 @@ function read(git: Git, { common_dir }: RepoLocation, ...args: string[]): Promis
   return gitRead(git, common_dir, args, { GIT_CEILING_DIRECTORIES: dirname(common_dir) });
 }
 
-async function checkBranchName(git: Git, location: RepoLocation, branch: string): Promise<void> {
+export async function checkBranchName(git: Git, location: RepoLocation, branch: string): Promise<void> {
   const result = await read(git, location, "check-ref-format", "--branch", branch);
   // Git expands shorthands such as '@{-1}'. Only accept a name that means itself.
   if (!result.ok || result.stdout !== `${branch}\n`) {
@@ -236,13 +236,13 @@ async function checkBranchName(git: Git, location: RepoLocation, branch: string)
   }
 }
 
-async function resolveCommit(git: Git, location: RepoLocation, ref: string): Promise<string | null> {
+export async function resolveCommit(git: Git, location: RepoLocation, ref: string): Promise<string | null> {
   const result = await read(git, location, "rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`);
   const oid = result.stdout.trim();
   return result.ok && oid !== "" ? oid : null;
 }
 
-async function isAncestor(git: Git, location: RepoLocation, commit: string, of: string): Promise<boolean | null> {
+export async function isAncestor(git: Git, location: RepoLocation, commit: string, of: string): Promise<boolean | null> {
   const { exitCode } = await read(git, location, "merge-base", "--is-ancestor", commit, of);
   return exitCode === 0 ? true : exitCode === 1 ? false : null;
 }

@@ -25,6 +25,9 @@ const EXIT_CODES = {
   WORKTREE_EXISTS: EXIT_FAILURE,
   BRANCH_EXISTS: EXIT_FAILURE,
   BRANCH_NOT_FOUND: EXIT_FAILURE,
+  DIRTY_TARGET: EXIT_FAILURE,
+  NOT_FAST_FORWARD: EXIT_FAILURE,
+  MERGE_CONFLICT: EXIT_FAILURE,
   NOT_IMPLEMENTED: EXIT_FAILURE,
   INTERNAL_ERROR: EXIT_FAILURE,
 } as const;
@@ -46,7 +49,10 @@ export function formatIssue({ file, field, message }: ConfigIssue): string {
 
 /** Structured extras for an error. Part of the JSON envelope. */
 export interface ErrorDetails {
-  readonly issues: readonly ConfigIssue[];
+  /** Problems in the config files. */
+  readonly issues?: readonly ConfigIssue[];
+  /** Files that are in the way, relative to their worktree. */
+  readonly paths?: readonly string[];
 }
 
 interface BenchErrorOptions {
