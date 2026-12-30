@@ -62,8 +62,6 @@ export interface MuxConnector {
   closeSpace(space: string): Promise<void>;
   /** Ends everything in the tab, without asking. */
   closeTab(tab: string): Promise<void>;
-  /** Marks a tab as a worktree. Left out when the multiplexer has no such thing. */
-  markWorktreeTab?(tab: CreatedTab, folder: string): Promise<void>;
 }
 
 export interface MuxContext {

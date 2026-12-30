@@ -58,7 +58,7 @@ export async function openSpace(mux: MuxConnector, request: SpaceRequest): Promi
     return opened;
   } catch (error) {
     if (!(error instanceof BenchError)) throw error;
-    const hint = `The space is open, but not complete. To start over, run 'bench view close --id ${space}' first.`;
+    const hint = `The space is open, but not complete. To start over, run 'bench session close --id ${space}' first.`;
     return { ...opened, error: new BenchError(error.code, error.message, { hint }) };
   }
 }
@@ -74,8 +74,6 @@ export interface TabRequest {
   select: boolean;
   /** Use a tab that already has this name. */
   ensure: boolean;
-  /** Mark the new tab as a worktree. */
-  worktree: boolean;
 }
 
 export interface OpenedTab {
@@ -85,7 +83,6 @@ export interface OpenedTab {
   name: string;
   terminal: string | null;
   selected: boolean;
-  marked: boolean;
   /** Set when the tab is open, but not everything about it worked. */
   error?: BenchError;
 }
@@ -93,11 +90,8 @@ export interface OpenedTab {
 /** Finds the space, and the tab `openTab` would reuse. */
 export async function planTab(
   mux: MuxConnector,
-  { space: ref, name, ensure, worktree }: Pick<TabRequest, "space" | "name" | "ensure" | "worktree">,
+  { space: ref, name, ensure }: Pick<TabRequest, "space" | "name" | "ensure">,
 ): Promise<{ space: MuxSpace; existing: MuxTab | undefined }> {
-  if (worktree && mux.markWorktreeTab === undefined) {
-    throw new BenchError("MUX_ERROR", `${mux.name} can't mark a tab as a worktree.`, { hint: "Leave out '--worktree'." });
-  }
   const spaces = await mux.listSpaces();
   const space = findSpace(mux, spaces, ref);
   if (space === undefined) throw notFound(mux, ref);
@@ -111,21 +105,17 @@ export async function planTab(
 }
 
 export async function openTab(mux: MuxConnector, request: TabRequest): Promise<OpenedTab> {
-  const { name, folder, argv, select, worktree } = request;
+  const { name, folder, argv, select } = request;
   const { space, existing } = await planTab(mux, request);
   const base = { space: { id: space.id, name: space.name }, name, selected: select };
   if (existing !== undefined) {
     if (select) await show(mux, space.id, existing.id);
-    return { ...base, action: "reused", id: existing.id, terminal: null, marked: false };
+    return { ...base, action: "reused", id: existing.id, terminal: null };
   }
 
   const tab = await mux.createTab({ space: space.id, name, folder, argv });
-  const opened: OpenedTab = { ...base, action: "created", id: tab.id, terminal: tab.terminal, selected: false, marked: false };
+  const opened: OpenedTab = { ...base, action: "created", id: tab.id, terminal: tab.terminal, selected: false };
   try {
-    if (worktree) {
-      await mux.markWorktreeTab?.(tab, folder);
-      opened.marked = true;
-    }
     if (select) {
       await show(mux, space.id, opened.id);
       opened.selected = true;
@@ -133,7 +123,7 @@ export async function openTab(mux: MuxConnector, request: TabRequest): Promise<O
     return opened;
   } catch (error) {
     if (!(error instanceof BenchError)) throw error;
-    return { ...opened, error: new BenchError(error.code, error.message, { hint: `The tab is open. To close it, run 'bench view close-tab --id ${opened.id}'.` }) };
+    return { ...opened, error: new BenchError(error.code, error.message, { hint: `The tab is open. To close it, run 'bench session close-tab --id ${opened.id}'.` }) };
   }
 }
 

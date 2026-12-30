@@ -3,56 +3,128 @@ import { basename, resolve } from "node:path";
 import { BenchError } from "../../core/errors.ts";
 import { canonicalPath, canonicalPrefix, expandTilde, homeDir } from "../../core/files.ts";
 import { findRepo, type RepoLocation } from "../../git/repo.ts";
+import { listRegistered, type RegisteredWorktree } from "../../git/worktrees.ts";
 import { resolveLayout, shellArgv } from "../../mux/layout.ts";
-import { closeSpace, closeTab, openTab, planClose, planCloseTab, planTab } from "../../mux/views.ts";
+import type { MuxConnector } from "../../mux/types.ts";
+import { type CloseRequest, closeSpace, closeTab, openTab, planClose, planCloseTab, planTab } from "../../mux/views.ts";
 import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
+import type { FlagValues } from "../args.ts";
 import { type CommandInput, type CommandResult, defineCommand } from "../command.ts";
 import { type Field, formatArgv, formatBlock, formatOutcome } from "../format.ts";
 import type { Style } from "../style.ts";
-import { CONFIG_FLAGS, homeWarnings, openGlobalConfig, type OpenedWorkspace, openWorkspace } from "./shared.ts";
-import { attempt, chooseMux, LAYOUT_FLAGS, MUX_FLAGS, openView, planView, type View, type ViewPlan, viewPlanFields } from "./view-shared.ts";
-import { withoutRepeats } from "./wt.ts";
-import { atRoot, describeBlockers, planFields } from "./wt-shared.ts";
+import {
+  attempt,
+  chooseMux,
+  LAYOUT_FLAGS,
+  MUX_FLAGS,
+  openView,
+  planView,
+  spaceName,
+  type View,
+  viewOf,
+  viewPlanFields,
+} from "./session-shared.ts";
+import { CONFIG_FLAGS, homeWarnings, openGlobalConfig, type OpenedWorkspace, openWorkspace, REPO_FLAGS } from "./shared.ts";
+import { summarize, withoutRepeats } from "./wt.ts";
+import { atRoot, type ChangeTarget, describeBlockers, findTarget, openTarget, planFields } from "./wt-shared.ts";
 
 const PLAN_FLAG = { type: "boolean", summary: "Show what would happen, and change nothing" } as const;
 
-export const viewOpen = defineCommand({
+/** Opens a space for a worktree, or with `--cwd` for any folder. Keeps no record of it. */
+export const sessionOpen = defineCommand({
   flags: {
-    name: { type: "value", valueName: "space", summary: "Name of the space (default: the folder's name)" },
-    ...MUX_FLAGS,
+    ...REPO_FLAGS,
+    cwd: { type: "value", valueName: "dir", summary: "Open this folder instead of a worktree" },
+    name: { type: "value", valueName: "space", summary: "With --cwd: name of the space (default: the folder's name)" },
     ...LAYOUT_FLAGS,
+    ...MUX_FLAGS,
     plan: PLAN_FLAG,
     ...CONFIG_FLAGS,
   },
-  args: [{ name: "folder", required: true }],
+  args: [{ name: "name", required: false }],
   async run(input): Promise<CommandResult> {
     const { flags, args, style } = input;
-    const folder = existingFolder(input, args.folder);
-    const name = flags.name === undefined ? basename(folder) : checkName(flags.name);
-    if (name === "") throw new BenchError("USAGE_ERROR", `${folder} has no name of its own, so bench needs '--name'.`);
-
-    const workspace = await openWorkspace(input);
-    const mux = chooseMux(input, workspace.config);
-    // With --layout, the repo has no say, so its config can't get in the way.
-    const repo = flags.layout === undefined ? await repoAround(workspace, folder) : null;
-    const layout = resolveLayout({ config: workspace.config, repo, layout: flags.layout, agent: flags.agent });
-    const view: View = { name, folder, select: !flags.background, layout };
-    const warnings = withoutRepeats([...homeWarnings(workspace.homes), ...(repo?.warnings ?? [])]);
-    if (flags.plan) return { ...reportViewPlan(style, await planView(mux, view)), warnings };
+    if (flags.cwd !== undefined) rejectWorktree(input, "--cwd");
+    else if (flags.name !== undefined) {
+      throw new BenchError("USAGE_ERROR", "'--name' only works together with '--cwd'.", {
+        hint: "The space of a worktree is always named '<repo> <worktree>'.",
+      });
+    }
+    const { mux, view, details, warnings } =
+      flags.cwd === undefined ? await worktreeView(input, args.name) : await folderView(input, flags.cwd);
+    if (flags.plan) {
+      const plan = await planView(mux, view);
+      const blockers = plan.error === undefined ? [] : [plan.error];
+      return {
+        data: { ...details, plan: true, view: plan.data, ...describeBlockers(blockers) },
+        human: formatBlock(style, `${style.section("Plan:")} open space '${style.accent(view.name)}'`, [
+          ...viewPlanFields(style, plan),
+          ...planFields(style, [], blockers),
+        ]),
+        warnings,
+      };
+    }
     const { data, human, error } = await openView(style, mux, view);
-    return { data: { view: data }, human, error, warnings };
+    return { data: { ...details, view: data }, human, error, warnings };
   },
 });
 
-export const viewOpenTab = defineCommand({
+type OpenInput = Pick<CommandInput, "env" | "cwd"> & {
+  flags: FlagValues<typeof REPO_FLAGS & typeof LAYOUT_FLAGS & typeof MUX_FLAGS & typeof CONFIG_FLAGS> & { name?: string };
+};
+
+interface ViewSource {
+  mux: MuxConnector;
+  view: View;
+  /** What the space is for, as JSON. */
+  details: object;
+  warnings: string[];
+}
+
+async function worktreeView(input: OpenInput, name: string | undefined): Promise<ViewSource> {
+  const target = await openTarget(input);
+  const { workspace, repo } = target;
+  const worktree = await findRegistered(target, name);
+  if (!worktree.exists) {
+    throw new BenchError("WORKTREE_NOT_FOUND", `The directory of worktree '${worktree.handle}' is missing: ${worktree.path}.`, {
+      hint: "Restore it, or remove the worktree with 'bench wt remove'.",
+    });
+  }
+  return {
+    mux: chooseMux(input, workspace.config),
+    view: viewOf(input, target, worktree),
+    details: { kind: "worktree", repo: summarize(repo), worktree },
+    warnings: withoutRepeats(target.warnings),
+  };
+}
+
+async function folderView(input: OpenInput, dir: string): Promise<ViewSource> {
+  const { flags } = input;
+  const folder = existingFolder(input, dir);
+  const name = flags.name === undefined ? basename(folder) : checkName(flags.name);
+  if (name === "") throw new BenchError("USAGE_ERROR", `${folder} has no name of its own, so bench needs '--name'.`);
+
+  const workspace = await openWorkspace(input);
+  const mux = chooseMux(input, workspace.config);
+  // With --layout, the repo has no say, so its config can't get in the way.
+  const repo = flags.layout === undefined ? await repoAround(workspace, folder) : null;
+  const layout = resolveLayout({ config: workspace.config, repo, layout: flags.layout, agent: flags.agent });
+  return {
+    mux,
+    view: { name, folder, select: !flags.background, layout },
+    details: { kind: "cwd" },
+    warnings: withoutRepeats([...homeWarnings(workspace.homes), ...(repo?.warnings ?? [])]),
+  };
+}
+
+export const sessionOpenTab = defineCommand({
   flags: {
     space: { type: "value", valueName: "id|name", summary: "Space to open the tab in" },
     name: { type: "value", valueName: "tab", summary: "Name of the tab" },
-    folder: { type: "value", valueName: "dir", summary: "Folder the tab starts in" },
+    cwd: { type: "value", valueName: "dir", summary: "Folder the tab starts in" },
     shell: { type: "value", valueName: "command", summary: "Run this line with zsh. Without it, run what follows '--', or a plain shell" },
     select: { type: "boolean", summary: "Show the tab" },
     ensure: { type: "boolean", summary: "Use a tab that already has this name" },
-    worktree: { type: "boolean", summary: "Mark the tab as a worktree, if the multiplexer can" },
     ...MUX_FLAGS,
     plan: PLAN_FLAG,
     ...CONFIG_FLAGS,
@@ -66,10 +138,10 @@ export const viewOpenTab = defineCommand({
     }
     const space = required("space", flags.space);
     const name = checkName(required("name", flags.name));
-    const folder = existingFolder(input, required("folder", flags.folder));
+    const folder = existingFolder(input, required("cwd", flags.cwd));
     if (passthrough[0] === "") throw new BenchError("USAGE_ERROR", "The command after '--' has no program.");
     const argv = flags.shell !== undefined ? shellArgv(flags.shell) : passthrough.length > 0 ? [...passthrough] : null;
-    const request = { space, name, folder, argv, select: flags.select, ensure: flags.ensure, worktree: flags.worktree };
+    const request = { space, name, folder, argv, select: flags.select, ensure: flags.ensure };
     const mux = chooseMux(input, openGlobalConfig(input));
     const details: Field[] = [
       ["folder", folder],
@@ -97,7 +169,6 @@ export const viewOpenTab = defineCommand({
           ...details,
           ["tab", { create: "new", reuse: "already open, stays as it is", unknown: style.warn("can't tell") }[action]],
           ["show it", flags.select ? "yes" : style.dim("no")],
-          ...(flags.worktree ? [["mark", action === "reuse" ? style.dim("none, the tab is already open") : "worktree"] satisfies Field] : []),
           ...planFields(style, [], blockers),
         ]),
       };
@@ -112,36 +183,34 @@ export const viewOpenTab = defineCommand({
         ["id", style.dim(opened.id)],
         ...(opened.action === "created" ? details : []),
         ["shown", opened.selected ? "yes" : style.dim("no")],
-        ...(flags.worktree ? [["marked", opened.marked ? "yes" : style.warn("no")] satisfies Field] : []),
       ]),
       error,
     };
   },
 });
 
-export const viewClose = defineCommand({
+/** Closes the space of a worktree, or with `--id` or `--name` any space. Never touches the worktree. */
+export const sessionClose = defineCommand({
   flags: {
-    id: { type: "value", valueName: "id", summary: "Close the space with this id" },
-    name: { type: "value", valueName: "name", summary: "Close the space with this name" },
-    "expect-folder": { type: "value", valueName: "dir", summary: "Only close it if it is open on this folder" },
+    ...REPO_FLAGS,
+    id: { type: "value", valueName: "space-id", summary: "Close the space with this id instead of a worktree's" },
+    name: { type: "value", valueName: "space", summary: "Close the space with this name instead of a worktree's" },
+    "expect-cwd": { type: "value", valueName: "dir", summary: "With --id or --name: only close it if it is open on this folder" },
     "if-open": { type: "boolean", summary: "Succeed when there is no such space" },
     ...MUX_FLAGS,
     plan: PLAN_FLAG,
     ...CONFIG_FLAGS,
   },
-  args: [],
+  args: [{ name: "name", required: false }],
   async run(input): Promise<CommandResult> {
-    const { flags, style } = input;
-    const { id, name } = flags;
-    // The folder can be gone already, so it doesn't have to exist.
-    const folder = flags["expect-folder"] === undefined ? undefined : canonicalPrefix(absolutePath(input, flags["expect-folder"]));
-    const request = { id, name, folder, if_open: flags["if-open"] };
-    const mux = chooseMux(input, openGlobalConfig(input));
-    const label = style.accent(name ?? id ?? "");
+    const { flags, args, style } = input;
+    const { mux, warnings, ...space } =
+      flags.id === undefined && flags.name === undefined ? await worktreeSpace(input, args.name) : rawSpace(input);
+    const request = { ...space, if_open: flags["if-open"] };
+    const label = style.accent(space.name ?? space.id ?? "");
 
     if (flags.plan) {
       const found = await attempt(() => planClose(mux, request));
-      if (found instanceof BenchError && found.code === "USAGE_ERROR") throw found;
       const blockers = found instanceof BenchError ? [found] : [];
       const space = found instanceof BenchError ? undefined : found;
       const action = blockers.length > 0 ? "unknown" : space === undefined ? "not_open" : "close";
@@ -159,15 +228,68 @@ export const viewClose = defineCommand({
           ["space", { close: style.warn("close, and end its terminals"), not_open: style.dim("not open"), unknown: style.warn("can't close it") }[action]],
           ...planFields(style, [], blockers),
         ]),
+        warnings,
       };
     }
     const result = await closeSpace(mux, request);
     const outcome = result.closed ? `Closed space '${label}'` : `Space '${label}' wasn't open`;
-    return { data: { mux: mux.name, ...result }, human: formatOutcome(style, true, `${outcome} in ${mux.name}`) };
+    return { data: { mux: mux.name, ...result }, human: formatOutcome(style, true, `${outcome} in ${mux.name}`), warnings };
   },
 });
 
-export const viewCloseTab = defineCommand({
+type CloseInput = Pick<CommandInput, "env" | "cwd"> & {
+  args: { name?: string };
+  flags: FlagValues<typeof REPO_FLAGS & typeof MUX_FLAGS & typeof CONFIG_FLAGS> & { id?: string; name?: string; "expect-cwd"?: string };
+};
+
+interface SpaceToClose extends Pick<CloseRequest, "id" | "name" | "folder"> {
+  mux: MuxConnector;
+  warnings: string[];
+}
+
+/** The space of a worktree. Its directory can be missing, but git still has to know it. */
+async function worktreeSpace(input: CloseInput, name: string | undefined): Promise<SpaceToClose> {
+  if (input.flags["expect-cwd"] !== undefined) {
+    throw new BenchError("USAGE_ERROR", "'--expect-cwd' only works together with '--id' or '--name'.", {
+      hint: "For a worktree, bench always checks that the space is on the worktree's folder.",
+    });
+  }
+  const target = await openTarget(input);
+  const worktree = await findRegistered(target, name);
+  return {
+    mux: chooseMux(input, target.workspace.config),
+    name: spaceName(target.repo, worktree),
+    folder: worktree.path,
+    warnings: withoutRepeats(target.warnings),
+  };
+}
+
+function rawSpace(input: CloseInput): SpaceToClose {
+  const { id, name, "expect-cwd": expected } = input.flags;
+  if (id !== undefined && name !== undefined) {
+    throw new BenchError("USAGE_ERROR", "You can't use '--id' together with '--name'.", { hint: "Keep one of them." });
+  }
+  rejectWorktree(input, id === undefined ? "--name" : "--id");
+  // The folder can be gone already, so it doesn't have to exist.
+  const folder = expected === undefined ? undefined : canonicalPrefix(absolutePath(input, expected));
+  return { mux: chooseMux(input, openGlobalConfig(input)), id, name, folder, warnings: [] };
+}
+
+/** `flag` already says what the space is, so a worktree would be a second answer. */
+function rejectWorktree({ args, flags }: { args: { name?: string }; flags: { repo?: string } }, flag: string): void {
+  const extra = args.name !== undefined ? `the worktree '${args.name}'` : flags.repo !== undefined ? "'--repo'" : undefined;
+  if (extra === undefined) return;
+  throw new BenchError("USAGE_ERROR", `You can't use '${flag}' together with ${extra}.`, {
+    hint: `Name a worktree, or use '${flag}', but not both.`,
+  });
+}
+
+async function findRegistered(target: ChangeTarget, name: string | undefined): Promise<RegisteredWorktree> {
+  const { workspace, location, repo } = target;
+  return findTarget(target, await listRegistered(workspace.git, { ...repo, location }), name);
+}
+
+export const sessionCloseTab = defineCommand({
   flags: {
     id: { type: "value", valueName: "tab-id", summary: "Close the tab with this id" },
     space: { type: "value", valueName: "id|name", summary: "With --name: the space the tab is in" },
@@ -224,18 +346,6 @@ function describeSpace(style: Style, { id, folder, tabs }: { id: string; folder?
   ];
 }
 
-/** The plan of a command that opens one space. The multiplexer's problems block it, since it does nothing else. */
-export function reportViewPlan(style: Style, plan: ViewPlan, extra: object = {}): CommandResult {
-  const blockers = plan.error === undefined ? [] : [plan.error];
-  return {
-    data: { ...extra, plan: true, view: plan.data, ...describeBlockers(blockers) },
-    human: formatBlock(style, `${style.section("Plan:")} open space '${style.accent(plan.view.name)}'`, [
-      ...viewPlanFields(style, plan),
-      ...planFields(style, [], blockers),
-    ]),
-  };
-}
-
 /** The repo a folder is in, with its settings read from the root. Null outside a repo. */
 async function repoAround(workspace: OpenedWorkspace, folder: string): Promise<ResolvedRepo | null> {
   let location: RepoLocation;
@@ -250,7 +360,7 @@ async function repoAround(workspace: OpenedWorkspace, folder: string): Promise<R
 
 function required(name: string, value: string | undefined): string {
   if (value !== undefined) return value;
-  throw new BenchError("USAGE_ERROR", `'bench view open-tab' needs '--${name}'.`, { hint: "Run 'bench view open-tab --help' to see its flags." });
+  throw new BenchError("USAGE_ERROR", `'bench session open-tab' needs '--${name}'.`, { hint: "Run 'bench session open-tab --help' to see its flags." });
 }
 
 /** A multiplexer could read a name that starts with a dash as a flag. */

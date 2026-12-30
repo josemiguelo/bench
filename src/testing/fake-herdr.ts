@@ -12,13 +12,12 @@ export interface FakeSpace {
 /** Keeps its spaces in state.json, logs each call to calls.jsonl, and fails the calls named in fail.json. */
 const PROGRAM = `
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
-const { basename, dirname, join } = require("node:path");
+const { dirname, join } = require("node:path");
 const dir = dirname(process.argv[1]);
 const read = (file, otherwise) => existsSync(join(dir, file)) ? JSON.parse(readFileSync(join(dir, file), "utf8")) : otherwise;
 const argv = process.argv.slice(2);
-const program = basename(process.argv[1]);
-appendFileSync(join(dir, "calls.jsonl"), JSON.stringify([program, ...argv]) + "\\n");
-const command = program === "hc" ? "hc" : argv[0] === "do" ? argv[1] : argv[0];
+appendFileSync(join(dir, "calls.jsonl"), JSON.stringify(["herdr-app", ...argv]) + "\\n");
+const command = argv[0] === "do" ? argv[1] : argv[0];
 const failure = read("fail.json", {})[command];
 if (failure !== undefined) {
   if (failure.sleep) Bun.sleepSync(failure.sleep);
@@ -47,17 +46,16 @@ if (command !== "ls") save();
 process.stdout.write(JSON.stringify(answer));
 `;
 
-/** Stands in for the `herdr-app` and `hc` programs. */
+/** Stands in for the `herdr-app` program. */
 export class FakeHerdr {
-  readonly env: { BENCH_HERDR_APP: string; BENCH_HC: string };
+  readonly env: { BENCH_HERDR_APP: string };
 
   constructor(private readonly dir: string) {
     mkdirSync(dir, { recursive: true });
-    this.env = { BENCH_HERDR_APP: join(dir, "herdr-app"), BENCH_HC: join(dir, "hc") };
-    for (const path of Object.values(this.env)) {
-      writeFileSync(path, `#!${process.execPath}\n${PROGRAM}`);
-      chmodSync(path, 0o755);
-    }
+    const path = join(dir, "herdr-app");
+    this.env = { BENCH_HERDR_APP: path };
+    writeFileSync(path, `#!${process.execPath}\n${PROGRAM}`);
+    chmodSync(path, 0o755);
   }
 
   get spaces(): FakeSpace[] {
@@ -68,7 +66,7 @@ export class FakeHerdr {
     writeFileSync(join(this.dir, "state.json"), JSON.stringify(spaces));
   }
 
-  /** Makes a command fail, such as `ls`, `tab.new`, or `hc`. */
+  /** Makes a command fail, such as `ls` or `tab.new`. */
   fail(failures: Record<string, { stdout?: string; stderr?: string; exit?: number; sleep?: number }>): void {
     writeFileSync(join(this.dir, "fail.json"), JSON.stringify(failures));
   }

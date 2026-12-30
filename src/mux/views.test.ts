@@ -83,7 +83,7 @@ describe("openSpace", () => {
 
 describe("openTab", () => {
   const open = (extra: Partial<TabRequest> = {}) =>
-    openTab(mux, { space: "app", name: "new", folder, argv: null, select: false, ensure: false, worktree: false, ...extra });
+    openTab(mux, { space: "app", name: "new", folder, argv: null, select: false, ensure: false, ...extra });
   beforeEach(() => {
     mux.spaces = [space("sp1", "app"), space("app", "id wins"), space("sp3", "twin"), space("sp4", "twin")];
   });
@@ -101,23 +101,11 @@ describe("openTab", () => {
     expect(mux.changes.map(([method]) => method)).toEqual(["selectSpace", "selectTab"]);
   });
 
-  test("marks the tab as a worktree", async () => {
-    expect(await open({ worktree: true, argv: ["vi"] })).toMatchObject({ terminal: "terminal1", marked: true });
-    expect(mux.changes.at(-1)).toEqual(["markWorktreeTab", "tab1", folder]);
-  });
-
-  test("reports the tab when only the mark fails", async () => {
-    mux.failing = ["markWorktreeTab"];
-    const { error, ...opened } = await open({ worktree: true });
-    expect(opened).toMatchObject({ action: "created", id: "tab1", marked: false });
-    expect(error).toMatchObject({ code: "MUX_ERROR", message: expect.stringContaining("markWorktreeTab failed") });
-  });
-
-  test("refuses to mark a tab before making it, when the multiplexer can't", async () => {
-    mux.markWorktreeTab = undefined;
-    await expect(open({ worktree: true })).rejects.toMatchObject({ code: "MUX_ERROR", hint: expect.stringContaining("--worktree") });
-    expect(mux.changes).toEqual([]);
-    expect((await open()).action).toBe("created");
+  test("reports the tab when only showing it fails", async () => {
+    mux.failing = ["selectTab"];
+    const { error, ...opened } = await open({ select: true });
+    expect(opened).toMatchObject({ action: "created", id: "tab1", terminal: "terminal1", selected: false });
+    expect(error).toMatchObject({ code: "MUX_ERROR", hint: expect.stringContaining("bench session close-tab --id tab1") });
   });
 });
 

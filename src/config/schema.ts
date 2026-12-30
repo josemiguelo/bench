@@ -45,6 +45,8 @@ export interface MemberConfig {
   base_branch?: string;
   target_branch?: string;
   protected_refs?: string[];
+  /** The files that protect each ref. Present together with protected_refs. */
+  protected_ref_origins?: Record<string, string[]>;
   /** File that declares the member. */
   source: string;
 }
@@ -55,6 +57,8 @@ export interface HomeConfig {
   env_var: string;
   allowed_agents: string[];
   default_agent: string;
+  /** Prefix for reviews of the home itself. */
+  self_review_prefix?: string;
   members: MemberConfig[];
 }
 
@@ -257,10 +261,11 @@ function parseHome(reader: TableReader, context: FileContext): HomeConfig | unde
     reader.report("default_agent", `is '${default_agent}', which isn't in allowed_agents`);
   }
 
+  const self_review_prefix = reader.string("self_review_prefix");
   const members = parseMembers(reader, context);
   reader.rejectUnknown();
   if (env_var === undefined || allowed_agents === undefined || default_agent === undefined) return undefined;
-  return defined({ id, env_var, allowed_agents, default_agent, members });
+  return defined({ id, env_var, allowed_agents, default_agent, self_review_prefix, members });
 }
 
 function parseAllowedAgents(reader: TableReader): string[] | undefined {
@@ -284,10 +289,20 @@ function parseMembers(reader: TableReader, { source, home }: FileContext): Membe
     const base_branch = member.string("base_branch");
     const target_branch = member.string("target_branch");
     const protected_refs = member.strings("protected_refs");
+    const protected_ref_origins = protected_refs && Object.fromEntries(protected_refs.map((ref) => [ref, [source]]));
     member.rejectUnknown();
     if (!validName || path === undefined || review_prefix === undefined) return [];
     return [
-      defined({ id, path: canonicalPath(path), review_prefix, base_branch, target_branch, protected_refs, source }),
+      defined({
+        id,
+        path: canonicalPath(path),
+        review_prefix,
+        base_branch,
+        target_branch,
+        protected_refs,
+        protected_ref_origins,
+        source,
+      }),
     ];
   });
 }

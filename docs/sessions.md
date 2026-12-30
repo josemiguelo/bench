@@ -1,16 +1,17 @@
-# Views
+# Sessions
 
-bench opens your worktrees in your terminal multiplexer. Each one gets a space, with the tabs your [layout](config.md#layouts) describes.
+`bench session` opens your worktrees and folders in your terminal multiplexer. Each one gets a space, with the tabs your [layout](config.md#layouts) describes.
 
 ```sh
-bench wt open fix                  # a worktree
-bench wt open                      # the worktree you are in
-bench wt add fix --open            # create it, then open it
-bench wt remove fix --close-view   # remove it, then close its space
-bench view open ~/notes            # any folder
+bench session open fix             # a worktree
+bench session open                 # the worktree you are in
+bench session open --cwd ~/notes
+bench session close fix            # end its terminals, keep the worktree
 ```
 
-You need a multiplexer only for these. Everything else in bench works without one.
+These commands keep no records. They look at what is open in your multiplexer each time. They never create, change, or remove a worktree or branch: that is what [`bench wt`](worktrees.md) does, and it never needs a multiplexer.
+
+`list`, `inspect`, `add-repo`, `handoff`, `repair`, `finish`, and `drop` aren't available yet.
 
 ## Choose a multiplexer
 
@@ -28,7 +29,16 @@ There is no default, and bench never guesses which one you use. Without a choice
 
 ## Open a space
 
-The space of a worktree is named `<repo> <worktree>`, such as `app fix`. With `bench view open` it has the folder's name, or `--name`.
+There are two forms. Mixing them is a `USAGE_ERROR`.
+
+| | Worktree | Folder |
+| --- | --- | --- |
+| Command | `bench session open [<name>]` | `bench session open --cwd <dir>` |
+| Opens | The worktree with that directory name or branch, or the one you are in | Any folder that exists |
+| Other repo | `--repo <path\|name>` | Not allowed |
+| Name of the space | `<repo> <worktree>`, such as `app fix` | The folder's name, or `--name` |
+
+The worktree has to exist. Create it first with `bench wt add`.
 
 | The multiplexer has | bench does |
 | --- | --- |
@@ -52,7 +62,7 @@ The first match wins:
 
 - A layout name that doesn't exist is an error.
 - bench reads the repo's config from its root, not from the worktree. A branch can't bring its own layout.
-- `bench view open` uses the config of the repo the folder is in, if there is one.
+- `--cwd` uses the config of the repo the folder is in, if there is one.
 
 **Agents.** `<agent>` in a tab's `command` or `shell` stands for the agent: `--agent`, then the layout's `default_agent`, then the global one. If a tab uses it and none is set, bench stops. `--agent` takes one program, without arguments.
 
@@ -63,38 +73,51 @@ The first match wins:
 ## Open a tab
 
 ```sh
-bench view open-tab --space app --name logs --folder . -- tail -f app.log
-bench view open-tab --space app --name logs --folder . --shell 'tail -f *.log | grep error'
+bench session open-tab --space app --name logs --cwd . -- tail -f app.log
+bench session open-tab --space app --name logs --cwd . --shell 'tail -f *.log | grep error'
 ```
 
 | Flag | Effect |
 | --- | --- |
 | `--space` | Id or name of the space. bench tries the id first |
-| `--name`, `--folder` | Name of the tab, and the folder it starts in |
+| `--name`, `--cwd` | Name of the tab, and the folder it starts in |
 | `--shell`, or `-- <args>...` | What to run. Without either, a plain shell |
 | `--select` | Shows the tab. Otherwise it opens in the background |
 | `--ensure` | Uses a tab that already has this name. Otherwise that is `VIEW_EXISTS`. bench doesn't check what runs in it |
-| `--worktree` | Marks the new tab as a worktree. If the multiplexer can't do that, bench stops before it opens the tab |
 
 ## Close a space
 
 ```sh
-bench view close --name 'app fix' --expect-folder ~/code/app/all_worktrees/fix
+bench session close fix
+bench session close --name notes --expect-cwd ~/notes
 ```
 
-Closing a space ends its terminals and everything in them.
+Closing a space ends its terminals and everything in them. It never removes the worktree or branch.
 
-- Pass either `--name` or `--id`.
-- `--expect-folder` closes the space only if it is on that folder. The folder can be gone already.
-- `--if-open` accepts that there is no such space. It never hides other problems: the multiplexer doesn't answer, two spaces have the name, or the folder is another one.
+| | Worktree | Any space |
+| --- | --- | --- |
+| Command | `bench session close [<name>]` | `bench session close --id <id>`, or `--name <space>` |
+| Other repo | `--repo <path\|name>` | Not allowed |
+| Folder check | Always: the space has to be on the worktree's folder | Only with `--expect-cwd`. The folder can be gone already |
 
-`bench wt remove --close-view` checks the folder and works like `--if-open`. It closes the space last. If you run it in that same space, your terminal closes too, so you may not see the result.
+Mixing the two forms is a `USAGE_ERROR`.
+
+`--if-open` accepts that there is no such space. It never hides other problems: the multiplexer doesn't answer, two spaces have the name, or the folder is another one.
+
+To clean up a worktree completely, close its space first, from a terminal outside it:
+
+```sh
+bench session close fix --if-open
+bench wt remove fix
+```
+
+If you close the space you are in, your own terminal ends too. After `bench wt remove`, bench no longer knows the worktree, so close its space with `--name 'app fix'`.
 
 ## Close a tab
 
 ```sh
-bench view close-tab --space app --name logs
-bench view close-tab --id <tab-id>
+bench session close-tab --space app --name logs
+bench session close-tab --id <tab-id>
 ```
 
 Closing a tab ends its terminals.
@@ -105,10 +128,7 @@ Closing a tab ends its terminals.
 
 ## Plans
 
-Every command here takes `--plan`. It names the multiplexer, and only asks it for its list of spaces. When it isn't running, you still see the space, layout, and tabs:
-
-- `wt open` and the `view` commands then can't go on, so that is a blocker.
-- `wt add --open` and `wt remove --close-view` print a warning. They would still change the worktree, then fail on the space.
+Every command here takes `--plan`. It names the multiplexer, and only asks it for its list of spaces. When it isn't running, that is a blocker. `open` still shows you the space, layout, and tabs.
 
 ## Connectors
 
@@ -134,7 +154,6 @@ The rules on this page are the same for every connector: when to reuse a space, 
 | `createTab` | Adds a tab to a space |
 | `selectSpace`, `selectTab` | Shows a space, or a tab in it |
 | `closeSpace`, `closeTab` | Ends a space, or one tab, and everything in it, without asking |
-| `markWorktreeTab` | Optional. Marks a tab as a worktree |
 
 What bench relies on:
 

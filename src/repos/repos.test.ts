@@ -330,6 +330,17 @@ describe("homes", () => {
     expect((await resolve(open(hq.path, HOMES))).home).toMatchObject({ env_var: "HQ" });
   });
 
+  test("an extension can only add to a member's protected refs", async () => {
+    const bench = join(hq.worktree("main"), ".bench.toml");
+    const extend = (refs: string) => member("home_extensions.hq", "app", app.path, refs);
+    const workspace = open(app.worktree("main"), `${HOMES}${extend('protected_refs = ["next"]\n')}`, extend('protected_refs = ["release", "next", "beta"]\n'));
+    const [main, local] = workspace.config.files;
+    const resolved = await resolve(workspace);
+    expect(resolved.protected_refs).toEqual(["main", "release", "next", "beta"]);
+    expect(resolved.protected_ref_origins).toEqual({ main: [], release: [bench, local!], next: [main!, local!], beta: [local!] });
+    expect((await resolve(open(app.worktree("main"), HOMES, extend("")))).protected_refs).toEqual(["main", "release"]);
+  });
+
   test("resolve names of homes and members", async () => {
     const workspace = open(scratch, HOMES);
     expect((await resolve(workspace, "hq")).path).toBe(hq.path);

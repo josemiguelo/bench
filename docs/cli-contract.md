@@ -83,12 +83,10 @@ Fields that aren't set are absent.
 | `wt add --plan` | `repo`, `plan` (always `true`), `worktree` (`handle`, `path`, `branch`, `existing`, `base`, `base_oid`), and the [plan fields](#plans) |
 | `wt merge` | `repo`, `merged`, `already_up_to_date`, `rebased`, `source` (`handle`, `path`, `branch`, `old_oid`, `new_oid`), `target` (`branch`, `worktree` or null, `old_oid`, `new_oid`), `commits[]` (`oid`, `subject`, newest first), `unrelated_target_changes[]` (paths), `hooks[]` (results of both phases) |
 | `wt merge --plan` | `repo`, `plan` (always `true`), `source` (`handle`, `path`, `branch`, `oid`), `target` (`branch`, `oid`, `worktree` or null), `already_up_to_date`, `needs_rebase`, `commits[]`, `unrelated_target_changes[]`, and the [plan fields](#plans) |
-| `wt open` | `repo`, `worktree`, `view` (an [opened space](#views)) |
-| `wt open --plan` | `repo`, `worktree`, `plan` (always `true`), `view` (a [planned space](#views)), `can_proceed`, `blockers[]` |
 | `wt remove` | `repo`, `worktree` as it was before the removal, `removed`, `branch` (`name`, `deleted`), `hooks[]` (results) |
 | `wt remove --plan` | `repo`, `plan` (always `true`), `worktree`, `branch` (`name`, `action`: `keep` or `delete`, `merged`: true, false, or null), and the [plan fields](#plans) |
 
-**Config.** Fields use the names in [config.md](config.md). `exists` says whether there is a global config file. `source`, `bench_file`, and `origins` say which file a value comes from. `origins` has one key per setting, such as `layout` or `hooks.post_add`. In `config show`, `repos[]` holds the merged `[repos.<name>]` entries, and `repo` is the current or `--repo` repo with all layers applied. It is null outside a git repo. For both, `protected_ref_origins` lists the files that protect each ref.
+**Config.** Fields use the names in [config.md](config.md). `exists` says whether there is a global config file. `source`, `bench_file`, and `origins` say which file a value comes from. `origins` has one key per setting, such as `layout` or `hooks.post_add`. In `config show`, `repos[]` holds the merged `[repos.<name>]` entries, and `repo` is the current or `--repo` repo with all layers applied. It is null outside a git repo. For both, and for each home member with `protected_refs`, `protected_ref_origins` lists the files that protect each ref.
 
 **Repos.** `wt` commands describe a repo with `name`, `path`, `bare`, `trusted`, `bench_file` (or null), `default_branch` (or null), and `default_branch_source`: `config` (global config), `repo` (`.bench.toml`), `origin/HEAD`, `HEAD`, or `unknown`.
 
@@ -100,27 +98,25 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 
 `wt list --all` lists every repo even when some can't be read. It then exits 1 with the error code of the first one that failed, and `data` holds all repos. Without `--all`, a repo bench can't read returns only the error.
 
-### Views
+### Sessions
 
-[views.md](views.md) explains what these commands do.
+[sessions.md](sessions.md) explains what these commands do.
 
 | Command | `data` |
 | --- | --- |
-| `view open` | `view` (an opened space) |
-| `view open --plan` | `plan` (always `true`), `view` (a planned space), `can_proceed`, `blockers[]` |
-| `view open-tab` | `tab`: `mux`, `action` (`created` or `reused`), `space` (`id`, `name`), `id`, `name`, `folder`, `argv` (null for a plain shell), `terminal` (null when reused or unknown), `selected`, `marked` |
-| `view open-tab --plan` | `plan` (always `true`), `mux`, `action` (`create`, `reuse`, or `unknown`), `space` or null, `id` or null, the request, `can_proceed`, `blockers[]` |
-| `view close` | `mux`, `closed`, then `id` and `name`, or `reason`: `not_open` |
-| `view close --plan` | `plan` (always `true`), `mux`, `action` (`close`, `not_open`, or `unknown`), `space` (`id`, `name`, `folder`) or null, `can_proceed`, `blockers[]` |
-| `view close-tab` | `mux`, `closed`, then `id`, `name`, and `space` (`id`, `name`), or `reason`: `not_open` |
-| `view close-tab --plan` | `plan` (always `true`), `mux`, `action` (`close`, `not_open`, or `unknown`), `tab` (`id`, `name`) or null, `space` (`id`, `name`) or null, `can_proceed`, `blockers[]` |
+| `session open` | `kind`: `worktree`, with `repo` and `worktree`, or `cwd`, for `--cwd`. Then `view` (an opened space) |
+| `session open --plan` | `kind` and what comes with it, `plan` (always `true`), `view` (a planned space), `can_proceed`, `blockers[]` |
+| `session open-tab` | `tab`: `mux`, `action` (`created` or `reused`), `space` (`id`, `name`), `id`, `name`, `folder`, `argv` (null for a plain shell), `terminal` (null when reused or unknown), `selected` |
+| `session open-tab --plan` | `plan` (always `true`), `mux`, `action` (`create`, `reuse`, or `unknown`), `space` or null, `id` or null, the request, `can_proceed`, `blockers[]` |
+| `session close` | `mux`, `closed`, then `id` and `name`, or `reason`: `not_open` |
+| `session close --plan` | `plan` (always `true`), `mux`, `action` (`close`, `not_open`, or `unknown`), `space` (`id`, `name`, `folder`) or null, `can_proceed`, `blockers[]` |
+| `session close-tab` | `mux`, `closed`, then `id`, `name`, and `space` (`id`, `name`), or `reason`: `not_open` |
+| `session close-tab --plan` | `plan` (always `true`), `mux`, `action` (`close`, `not_open`, or `unknown`), `tab` (`id`, `name`) or null, `space` (`id`, `name`) or null, `can_proceed`, `blockers[]` |
 
 `mux` is the name of the multiplexer. It is in every `view` and `tab` object, or next to `action` or `closed`.
 
 - **An opened space** has `mux`, `action` (`created` or `reused`), `id`, `name`, `folder`, `selected`, `tabs[]` (`id`, `name`), and `layout` (`name`, `source`, `agent`, each can be null). A reused space can have other tabs than the layout.
 - **A planned space** has `mux`, `action` (`create`, `reuse`, or `unknown`), `id` or null, `name`, `folder`, `select`, `layout`, `tabs[]` (`name`, `argv` or null, `focus`), and `error` when the action is `unknown`.
-- **`wt add --open`** adds `view`: an opened space, `action` `failed` with `name`, `folder`, and `error`, or `action` `skipped` when an earlier step failed. With `--plan`, a planned space. It is absent when a blocker says the layout can't be used.
-- **`wt remove --close-view`** adds `view`: `closed`, then `id`, or `reason`: `not_open`, `not_removed`, or `failed` with `error`. With `--plan`: `action` (`close`, `not_open`, or `unknown`), `id` or null, `name`, `folder`, and `error` when the action is `unknown`.
 
 ### Plans
 
@@ -149,10 +145,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 - `wt merge` with a failed `post_merge` hook: `merged` is true. The target has moved.
 - `wt remove` with a failed `pre_remove` hook, or a new blocker after the hooks: `removed` is false.
 - `wt remove --delete-branch` when git can't delete the branch: `removed` is true, `branch.deleted` is false.
-
-- `wt add --open` when the space can't be opened: `created` is true, `view.action` is `failed`.
-- `wt remove --close-view` when the space can't be closed: `removed` is true, `view.closed` is false. If deleting the branch failed too, that is the error, and the other one is in `warnings`.
-- `wt open`, `view open`, and `view open-tab` when only part worked: `action` is `created`, and `tabs[]` or `marked` says how far it got.
+- `session open` and `session open-tab` when only part worked: `action` is `created`, and `tabs[]` or `selected` says how far it got.
 
 ## Config errors
 
@@ -240,4 +233,4 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 
 ## The `--` separator
 
-The first `--` ends bench's own arguments. Everything after it is kept verbatim, including flags, empty strings, and further `--` tokens. Only `view open-tab` uses these arguments. Other commands reject them with `USAGE_ERROR`.
+The first `--` ends bench's own arguments. Everything after it is kept verbatim, including flags, empty strings, and further `--` tokens. Only `session open-tab` uses these arguments. Other commands reject them with `USAGE_ERROR`.

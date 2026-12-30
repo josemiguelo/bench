@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { listSettings } from "../config/layers.ts";
+import { extendMembers, listSettings } from "../config/layers.ts";
 import { checkLayout, type GlobalConfig, type NamedRepo, readBenchFile } from "../config/load.ts";
 import { fieldPath } from "../config/reader.ts";
 import type { BenchFile, HomeConfig, MemberConfig } from "../config/schema.ts";
@@ -43,7 +43,7 @@ export interface LoadedHome {
   bench_file: string | null;
   /** Absent when the home can't be read or has no valid [home]. */
   settings?: Omit<HomeConfig, "id" | "members">;
-  /** Members from .bench.toml, then from [home_extensions]. An extension replaces a member with the same id. */
+  /** Members from .bench.toml, then from [home_extensions]. See extendMembers. */
   members: MemberConfig[];
   issues: ConfigIssue[];
   /** Settings of its [repos.<name>] entry that its .bench.toml replaces. */
@@ -178,7 +178,7 @@ export function loadHomes(workspace: Workspace): Promise<LoadedHome[]> {
       if (bench.file.home !== undefined) {
         const { id: _, members, ...settings } = bench.file.home;
         home.settings = settings;
-        home.members = [...new Map([...members, ...extension].map((member) => [member.id, member])).values()];
+        home.members = extendMembers(members, extension);
       } else if (bench.issues.length === 0) {
         home.issues.push({ file: source, field, message: `points to ${bare_path}, which has no [home] in a ${BENCH_FILE}` });
       }

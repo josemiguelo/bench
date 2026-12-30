@@ -1,4 +1,4 @@
-import { HOOK_PHASES, type RepoSettings } from "./schema.ts";
+import { HOOK_PHASES, type MemberConfig, type RepoSettings } from "./schema.ts";
 
 /** Fields that one layer replaces as a whole. Hooks are replaced phase by phase. */
 const FIELDS = ["default_branch", "protected_refs", "worktree_dir", "layout", "review_command", "depends_on"] as const;
@@ -42,6 +42,22 @@ export function unionProtectedRefs(entries: readonly (readonly [ref: string, fil
     protected_refs: [...files.keys()],
     protected_ref_origins: Object.fromEntries([...files].map(([ref, sources]) => [ref, [...sources]])),
   };
+}
+
+/** The files behind a member's protected refs. */
+export function memberRefs({ protected_refs = [], protected_ref_origins, source }: Omit<MemberConfig, "path">): [ref: string, files: string[]][] {
+  return protected_refs.map((ref) => [ref, protected_ref_origins?.[ref] ?? [source]]);
+}
+
+/** Adds members. One with the same id replaces the earlier one, except that protected refs add up. */
+export function extendMembers(members: readonly MemberConfig[], extensions: readonly MemberConfig[]): MemberConfig[] {
+  const merged = new Map(members.map((member) => [member.id, member]));
+  for (const extension of extensions) {
+    const base = merged.get(extension.id);
+    const refs = base?.protected_refs === undefined ? {} : unionProtectedRefs([...memberRefs(base), ...memberRefs(extension)]);
+    merged.set(extension.id, { ...extension, ...refs });
+  }
+  return [...merged.values()];
 }
 
 /** The settings that are present, keyed like Origins. */

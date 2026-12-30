@@ -1,4 +1,4 @@
-import { type Layer, mergeLayers, type Origins, type ProtectedRefs, unionProtectedRefs } from "../config/layers.ts";
+import { type Layer, memberRefs, mergeLayers, type Origins, type ProtectedRefs, unionProtectedRefs } from "../config/layers.ts";
 import { configError, type GlobalConfig, type NamedRepo } from "../config/load.ts";
 import {
   HOOK_PHASES,
@@ -105,7 +105,7 @@ export async function applyLayers(
       ...(defaultBranch.default_branch === null ? [] : [[defaultBranch.default_branch, []] as const]),
       ...(entry?.protected_refs ?? []).map((ref) => [ref, entry!.protected_ref_origins[ref] ?? []] as const),
       ...(bench.protected_refs ?? []).map((ref) => [ref, [benchSource!]] as const),
-      ...memberships.flatMap(({ protected_refs = [], source }) => protected_refs.map((ref) => [ref, [source]] as const)),
+      ...memberships.flatMap(memberRefs),
     ]),
     worktree_dir: settings.worktree_dir ?? config.worktree_dir,
     layout: settings.layout,

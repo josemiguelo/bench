@@ -2,7 +2,7 @@ import { BenchError } from "../../core/errors.ts";
 import { resolveLayout, type ViewLayout, type ViewTab } from "../../mux/layout.ts";
 import { createMux } from "../../mux/registry.ts";
 import type { MuxConnector } from "../../mux/types.ts";
-import { closeSpace, openSpace, planClose, planSpace } from "../../mux/views.ts";
+import { openSpace, planSpace } from "../../mux/views.ts";
 import type { FlagValues } from "../args.ts";
 import type { CommandInput } from "../command.ts";
 import { type Field, formatArgv, formatBlock, formatOutcome, withOrigin } from "../format.ts";
@@ -47,7 +47,8 @@ export function viewOf(
   return { name: spaceName(repo, worktree), folder: worktree.path, select: !flags.background, layout };
 }
 
-function spaceName(repo: { name: string }, { handle }: { handle: string }): string {
+/** The name of the space a worktree gets. */
+export function spaceName(repo: { name: string }, { handle }: { handle: string }): string {
   return `${repo.name} ${handle}`;
 }
 
@@ -59,10 +60,6 @@ export async function attempt<T>(work: () => T | Promise<T>): Promise<T | BenchE
     if (error instanceof BenchError) return error;
     throw error;
   }
-}
-
-function describeError({ code, message, hint }: BenchError) {
-  return { code, message, ...(hint !== undefined && { hint }) };
 }
 
 export interface ViewPlan {
@@ -90,7 +87,7 @@ export async function planView(mux: MuxConnector, view: View): Promise<ViewPlan>
     select,
     layout: describeLayout(layout),
     tabs: layout.tabs,
-    ...(error !== undefined && { error: describeError(error) }),
+    ...(error !== undefined && { error: { code: error.code, message: error.message, ...(error.hint !== undefined && { hint: error.hint }) } }),
   };
   return { mux: mux.name, view, data, action, error };
 }
@@ -142,67 +139,4 @@ export async function openView(style: Style, mux: MuxConnector, view: View): Pro
     ]),
     error,
   };
-}
-
-export function failedView(style: Style, mux: MuxConnector, { name, folder }: View, error: BenchError): ViewReport {
-  return {
-    data: { mux: mux.name, action: "failed", name, folder, error: describeError(error) },
-    human: formatOutcome(style, false, `Didn't open space '${style.accent(name)}'`),
-    error,
-  };
-}
-
-export interface CloseViewPlan {
-  data: object;
-  fields: Field[];
-  error?: BenchError;
-}
-
-/** Looks up the space of a worktree that `wt remove --close-view` would close. */
-export async function planCloseView(
-  style: Style,
-  mux: MuxConnector,
-  { repo }: ChangeTarget,
-  worktree: { handle: string; path: string },
-): Promise<CloseViewPlan> {
-  const [name, folder] = [spaceName(repo, worktree), worktree.path];
-  const found = await attempt(() => planClose(mux, { name, folder, if_open: true }));
-  const error = found instanceof BenchError ? found : undefined;
-  const space = found instanceof BenchError ? undefined : found;
-  const action = error !== undefined ? "unknown" : space === undefined ? "not_open" : "close";
-  const note =
-    error !== undefined
-      ? style.warn(`(can't close it: ${error.message})`)
-      : space === undefined
-        ? style.dim("(not open)")
-        : style.warn("(close, and end its terminals)");
-  return {
-    data: { mux: mux.name, action, id: space?.id ?? null, name, folder, ...(error !== undefined && { error: describeError(error) }) },
-    fields: [
-      ["mux", mux.name],
-      ["space", `${style.accent(name)} ${note}`],
-    ],
-    error,
-  };
-}
-
-/** Closes the space of a worktree that is gone. Never throws, since the removal already happened. */
-export async function closeView(
-  style: Style,
-  mux: MuxConnector,
-  { repo }: ChangeTarget,
-  worktree: { handle: string; path: string },
-): Promise<ViewReport> {
-  const [name, folder] = [spaceName(repo, worktree), worktree.path];
-  const result = await attempt(() => closeSpace(mux, { name, folder, if_open: true }));
-  const title = style.accent(name);
-  if (result instanceof BenchError) {
-    return {
-      data: { mux: mux.name, closed: false, reason: "failed", name, folder, error: describeError(result) },
-      human: formatOutcome(style, false, `Didn't close space '${title}'`),
-      error: result,
-    };
-  }
-  const text = result.closed ? `Closed space '${title}'` : `Space '${title}' wasn't open`;
-  return { data: { mux: mux.name, ...result, name, folder }, human: formatOutcome(style, true, text) };
 }

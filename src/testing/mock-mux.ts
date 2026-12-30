@@ -44,8 +44,6 @@ export class MockMux implements MuxConnector {
     for (const space of this.spaces) space.tabs = space.tabs.filter(({ id }) => id !== tab);
   };
 
-  markWorktreeTab: MuxConnector["markWorktreeTab"] = async (tab, folder) => this.record("markWorktreeTab", tab.id, folder);
-
   private newTab() {
     this.count++;
     return { id: `tab${this.count}`, terminal: `terminal${this.count}` };

@@ -1,4 +1,4 @@
-import { listSettings, type ProtectedRefs } from "../../config/layers.ts";
+import { listSettings, memberRefs, type ProtectedRefs } from "../../config/layers.ts";
 import { configError, type GlobalConfig, type NamedRepo } from "../../config/load.ts";
 import {
   HOOK_PHASES,
@@ -179,6 +179,7 @@ function homeFields(style: Style, home: LoadedHome): Field[] {
     ["env_var", orNone(style, home.settings?.env_var)],
     ["allowed_agents", home.settings?.allowed_agents.join(", ") ?? style.dim("none")],
     ["default_agent", orNone(style, home.settings?.default_agent)],
+    ["self_review_prefix", orNone(style, home.settings?.self_review_prefix)],
     ["members", formatMembers(style, home.members)],
     ["bench_file", orNone(style, home.bench_file)],
     ["source", style.dim(home.source)],
@@ -247,11 +248,12 @@ function formatProtectedRefs(style: Style, { protected_refs, protected_ref_origi
   });
 }
 
-function ownHomeFields(style: Style, { env_var, allowed_agents, default_agent, members }: HomeConfig): Field[] {
+function ownHomeFields(style: Style, { env_var, allowed_agents, default_agent, self_review_prefix, members }: HomeConfig): Field[] {
   return [
     ["home env_var", env_var],
     ["home allowed_agents", allowed_agents.join(", ")],
     ["home default_agent", default_agent],
+    ["home self_review_prefix", orNone(style, self_review_prefix)],
     ["home members", formatMembers(style, members)],
   ];
 }
@@ -262,14 +264,17 @@ function formatMembers(style: Style, members: HomeConfig["members"]): string[] {
 
 function formatMember(
   style: Style,
-  { id, review_prefix, base_branch, target_branch, protected_refs, source }: Omit<Membership, "home">,
+  member: Omit<Membership, "home">,
 ): string {
+  const { id, review_prefix, base_branch, target_branch, protected_refs, source } = member;
+  // Only refs that other files protect too need their own note.
+  const refs = memberRefs(member).map(([ref, files]) => (files.length === 1 && files[0] === source ? ref : withOrigin(style, ref, files.join(", "))));
   const parts = [
     `${id}`,
     `review_prefix ${review_prefix}`,
     base_branch !== undefined && `base_branch ${base_branch}`,
     target_branch !== undefined && `target_branch ${target_branch}`,
-    protected_refs !== undefined && `protected_refs ${protected_refs.join(" ")}`,
+    protected_refs !== undefined && `protected_refs ${refs.join(" ")}`,
   ];
   return withOrigin(style, parts.filter((part) => part !== false).join(", "), source);
 }

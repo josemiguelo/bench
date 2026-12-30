@@ -3,32 +3,28 @@ import type { Env } from "../../core/env.ts";
 import { BenchError } from "../../core/errors.ts";
 import type { CreatedTab, MuxConnector, MuxContext, MuxSpace } from "../types.ts";
 
-// The only file that knows Herdr: its programs, their arguments, and their answers.
-
-/** Marks a terminal as a worktree of its space. Herdr layouts look for it. */
-export const WORKTREE_LABEL = "herdr-open.worktree";
+// The only file that knows Herdr: its program, the arguments, and the answers.
 
 const TIMEOUT_MS = 30_000;
 
 /** Lists become JSON, booleans become text. Undefined arguments are left out. */
 type HerdrArgs = Readonly<Record<string, string | boolean | readonly string[] | undefined>>;
 
-/** Connects bench to the running Herdr window, through its programs `herdr-app` and `hc`. */
+/** Connects bench to the running Herdr window, through its program `herdr-app`. */
 export function createHerdrConnector({ env, cwd }: MuxContext, timeoutMs = TIMEOUT_MS): MuxConnector {
   const app = findProgram(env.BENCH_HERDR_APP, "herdr-app", cwd);
-  const hc = findProgram(env.BENCH_HC, "hc", cwd);
-  const run = (program: string, args: readonly string[]) => runProgram(program, args, env, timeoutMs);
+  const run = (args: readonly string[]) => runProgram(app, args, env, timeoutMs);
   const doCommand = async (name: string, args: HerdrArgs): Promise<Answer> => {
     const flags = Object.entries(args).flatMap(([key, value]) =>
       value === undefined ? [] : [`--${key}`, typeof value === "string" ? value : JSON.stringify(value)],
     );
-    return parseAnswer(await run(app, ["do", name, ...flags]), `run '${name}'`);
+    return parseAnswer(await run(["do", name, ...flags]), `run '${name}'`);
   };
 
   return {
     name: "herdr",
     async listSpaces() {
-      const answer = parseAnswer(await run(app, ["ls"]), "list its spaces");
+      const answer = parseAnswer(await run(["ls"]), "list its spaces");
       if (!Array.isArray(answer.spaces)) throw unreadable("list its spaces");
       return answer.spaces.map(parseSpace);
     },
@@ -50,11 +46,6 @@ export function createHerdrConnector({ env, cwd }: MuxContext, timeoutMs = TIMEO
     },
     async closeTab(id) {
       await doCommand("tab.close", { id, confirmed: true });
-    },
-    async markWorktreeTab({ terminal }, folder) {
-      if (terminal === null) throw new BenchError("MUX_ERROR", "Herdr didn't say which terminal to label.");
-      const result = await run(hc, ["label", terminal, `${WORKTREE_LABEL}=${folder}`]);
-      if (result.exitCode !== 0) throw failed(`label the terminal ${terminal}`, describeFailure(result));
     },
   };
 }
@@ -91,7 +82,7 @@ async function runProgram(program: string, args: readonly string[], env: Env, ti
     child = spawn(program, args, env);
   } catch (cause) {
     throw new BenchError("MUX_ERROR", `bench can't run ${program}.`, {
-      hint: "Install Herdr and check your PATH, or set BENCH_HERDR_APP and BENCH_HC to its programs.",
+      hint: "Install Herdr and check your PATH, or set BENCH_HERDR_APP to the path of herdr-app.",
       cause,
     });
   }

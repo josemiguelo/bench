@@ -32,17 +32,15 @@ describe("commands", () => {
     ]);
   });
 
-  test("selects, marks, and closes", async () => {
+  test("selects and closes", async () => {
     fake.spaces = [{ id: "sp1", name: "app", tabs: [{ id: "tb1", name: null }] }];
     await herdr.selectSpace("sp1");
     await herdr.selectTab("sp1", "tb1");
-    await herdr.markWorktreeTab?.({ id: "tb1", terminal: "t1" }, folder);
     await herdr.closeTab("tb1");
     await herdr.closeSpace("sp1");
     expect(fake.changes).toEqual([
       ["herdr-app", "do", "space.select", "--id", "sp1"],
       ["herdr-app", "do", "tab.select", "--id", "tb1"],
-      ["hc", "label", "t1", "herdr-open.worktree=/work"],
       ["herdr-app", "do", "tab.close", "--id", "tb1", "--confirmed", "true"],
       ["herdr-app", "do", "space.close", "--id", "sp1", "--confirmed", "true"],
     ]);
@@ -62,13 +60,6 @@ describe("commands", () => {
   test("takes a program with a slash as a path from the current directory", async () => {
     const path = `./${basename(dirname(fake.env.BENCH_HERDR_APP))}/herdr-app`;
     expect(await createHerdrConnector({ env: { ...GIT_ENV, BENCH_HERDR_APP: path }, cwd: scratch }).listSpaces()).toEqual([]);
-  });
-
-  test("a label that fails or has no terminal", async () => {
-    fake.fail({ hc: { stderr: '{"error":{"message":"no terminal"}}' } });
-    const mark = (terminal: string | null) => herdr.markWorktreeTab!({ id: "tb1", terminal }, folder);
-    await expect(mark("t1")).rejects.toMatchObject({ code: "MUX_ERROR", message: expect.stringContaining("no terminal") });
-    await expect(mark(null)).rejects.toMatchObject({ code: "MUX_ERROR" });
   });
 });
 

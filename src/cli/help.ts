@@ -48,28 +48,20 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       list: "List worktrees",
       show: "Show one worktree",
       add: "Create a worktree",
-      open: "Open a worktree",
       merge: "Merge a worktree's branch",
       remove: "Remove a worktree",
     },
   },
   {
-    name: "view",
-    summary: "Manage terminal views",
-    commands: {
-      open: "Open a folder as a space",
-      close: "Close a space",
-      "open-tab": "Open a tab in a space",
-      "close-tab": "Close a tab",
-    },
-  },
-  {
     name: "session",
-    summary: "Manage work sessions",
+    summary: "Open and close work in your terminal multiplexer",
     commands: {
-      open: "Start or resume a session",
+      open: "Open a worktree or folder as a space",
+      close: "Close a space, and keep its worktree",
       list: "List sessions",
       inspect: "Show a session's details",
+      "open-tab": "Open a tab in a space",
+      "close-tab": "Close a tab",
       "add-repo": "Add a repository to a session",
       handoff: "Hand a session off",
       repair: "Fix a session that is out of sync",
@@ -97,7 +89,7 @@ export function hasCommand(group: CommandGroup, name: string): boolean {
 
 export function rootHelp(style: Style): string {
   return [
-    formatTitle(style, "bench", "your worktrees, terminal views, and agent sessions in one CLI"),
+    formatTitle(style, "bench", "your worktrees, terminal sessions, and coding agents in one CLI"),
     "",
     formatUsage(style, "bench <group> <command> [flags] [-- <args>...]"),
     "",

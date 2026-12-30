@@ -109,6 +109,7 @@ hooks.post_add = [{ argv = ["true"] }]
             base_branch: "develop",
             target_branch: "main",
             protected_refs: ["release"],
+            protected_ref_origins: { release: [main] },
             source: main,
           },
         ],
@@ -247,6 +248,22 @@ describe("config.local.toml", () => {
     expect(layouts.map(({ name, source, tabs }) => [name, source, tabs[0]?.name])).toEqual([
       ["dev", local, "other"],
       ["keep", main, "k"],
+    ]);
+  });
+
+  test("an extended member keeps its protected refs, and names every file behind them", () => {
+    const member = (id: string, refs?: string) =>
+      `[home_extensions.hq.members.${id}]\npath = "/${id}"\nreview_prefix = "X"\n${refs === undefined ? "" : `protected_refs = ${refs}\n`}`;
+    const { home_extensions, main, local } = load(
+      `[homes]\nhq = "/hq"\n${member("both", '["a", "b"]')}${member("kept", '["a"]')}${member("emptied", '["a"]')}${member("added")}${member("none")}`,
+      `${member("both", '["c", "b", "c"]')}${member("kept")}${member("emptied", "[]")}${member("added", '["d"]')}${member("none")}`,
+    );
+    expect(home_extensions.hq?.map(({ id, protected_refs, protected_ref_origins, source }) => [id, protected_refs, protected_ref_origins, source])).toEqual([
+      ["both", ["a", "b", "c"], { a: [main], b: [main, local], c: [local] }, local],
+      ["kept", ["a"], { a: [main] }, local],
+      ["emptied", ["a"], { a: [main] }, local],
+      ["added", ["d"], { d: [local] }, local],
+      ["none", undefined, undefined, local],
     ]);
   });
 
@@ -389,6 +406,8 @@ review_prefix = "APP"
     [HOME_TABLE.replace('["a"]', '["a", "b c"]'), "home.allowed_agents[1]: isn't a valid name"],
     [`${HOME_TABLE}id = "a/b"`, "home.id: isn't a valid name"],
     [`${HOME_TABLE}bogus = 1`, "home.bogus: isn't a field"],
+    [`${HOME_TABLE}self_review_prefix = ""`, "home.self_review_prefix: must be a non-empty string"],
+    [`${HOME_TABLE}self_review_prefix = 1`, "home.self_review_prefix: must be a non-empty string"],
     [`${HOME_TABLE}[home.members.x]\nreview_prefix = "X"`, "home.members.x.path: is required"],
     [`${HOME_TABLE}[home.members.x]\nreview_prefix = "X"\npath = "x"`, "home.members.x.path: must be an absolute path"],
     [`${HOME_TABLE}[home.members.x]\nreview_prefix = "X"\npath = "/x"\nbase = "y"`, "home.members.x.base: isn't a field"],

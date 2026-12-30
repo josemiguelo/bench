@@ -54,8 +54,9 @@ describe("isolation", () => {
   );
   const mentioning = (pattern: RegExp) => files.filter((file) => pattern.test(readFileSync(join(src, file), "utf8"))).sort();
 
-  test("only the Herdr connector knows Herdr's programs", () => {
-    expect(mentioning(/herdr-app|herdr-open|BENCH_HERDR_APP|BENCH_HC/)).toEqual(["mux/connectors/herdr.ts"]);
+  test("only the Herdr connector knows Herdr's program", () => {
+    expect(mentioning(/herdr-app|BENCH_HERDR_APP/)).toEqual(["mux/connectors/herdr.ts"]);
+    expect(mentioning(/herdr-open|BENCH_HC|\bhc\b/)).toEqual([]);
     // Everywhere else it is just a name in the registry.
     expect(mentioning(/herdr/i)).toEqual(["mux/connectors/herdr.ts", "mux/registry.ts"]);
   });

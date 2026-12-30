@@ -6,10 +6,11 @@ bench wt show <name>              # one of its worktrees in full
 bench wt list --repo <path|name>  # another repo
 bench wt list --all               # every repo your config names
 bench wt add <name>               # create a worktree
-bench wt open <name>              # open it in your terminal multiplexer
 bench wt merge <name>             # merge its branch
 bench wt remove <name>            # remove one
 ```
+
+These commands only work with git. To open a worktree in your terminal multiplexer, use [`bench session`](sessions.md).
 
 `list` and `show` work in any git repo without config: bare repos, normal clones, linked worktrees, and their subdirectories. bench needs git 2.36 or newer.
 
@@ -52,8 +53,6 @@ bench wt add fix --plan                         # show what would happen
 - bench never fetches, so the base is as fresh as your last `git fetch`.
 
 Then bench runs your [`post_add` hooks](config.md#hooks) in the new worktree. If one fails, bench exits 1 and the worktree stays.
-
-With `--open`, bench then opens the worktree in your terminal multiplexer, unless a hook failed. See [views.md](views.md).
 
 ## Merge a worktree
 
@@ -114,7 +113,6 @@ bench wt remove fix --plan            # show what would happen
 | A failing or untrusted [`pre_remove` hook](config.md#hooks) | `--skip-hooks` |
 | With `--delete-branch`: a branch that isn't merged, or bench can't tell | `--force-branch` |
 
-- `--close-view` also closes the worktree's [space](views.md#close-a-space) in your terminal multiplexer, after the removal.
 - `--force` never skips hooks, and never deletes an unmerged branch.
 - Ignored files don't count as changes, so they go without `--force`. To keep something such as `.env`, guard it with a `pre_remove` hook.
 - bench checks everything before it removes anything, and again after the hooks.

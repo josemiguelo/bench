@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { BenchError, type ConfigIssue } from "../core/errors.ts";
 import { describeReadError, readOptionalFile } from "../core/files.ts";
-import { mergeLayers, type Origins, type ProtectedRefs, unionProtectedRefs } from "./layers.ts";
+import { extendMembers, mergeLayers, type Origins, type ProtectedRefs, unionProtectedRefs } from "./layers.ts";
 import { fieldPath, type Table, TableReader } from "./reader.ts";
 import {
   type BenchFile,
@@ -38,7 +38,7 @@ export interface GlobalConfig {
   worktree_dir: string;
   default_layout?: string;
   default_agent?: string;
-  /** The terminal multiplexer for views. */
+  /** The terminal multiplexer for sessions. */
   mux?: string;
   review_command?: string[];
   trusted_roots: string[];
@@ -73,7 +73,7 @@ export function readGlobalConfig(configDir: string, home: string | undefined, mu
 
   const homes = new Map<string, HomePointer>();
   const layouts = new Map<string, NamedLayout>();
-  const members = new Map<string, Map<string, MemberConfig>>();
+  const members = new Map<string, MemberConfig[]>();
   const extensionSources = new Map<string, string>();
   const repos = new Map<string, { path?: string; pathSource: string; layers: { settings: RepoSettings; source: string }[] }>();
   /** Broken files. What they declare is unknown, so skip complaints that depend on it. */
@@ -115,9 +115,7 @@ export function readGlobalConfig(configDir: string, home: string | undefined, mu
     for (const layout of file.layouts) layouts.set(layout.name, layout);
     for (const extension of file.home_extensions) {
       extensionSources.set(extension.home, source);
-      const merged = members.get(extension.home) ?? new Map<string, MemberConfig>();
-      for (const member of extension.members) merged.set(member.id, member);
-      members.set(extension.home, merged);
+      members.set(extension.home, extendMembers(members.get(extension.home) ?? [], extension.members));
     }
   }
 
@@ -132,7 +130,7 @@ export function readGlobalConfig(configDir: string, home: string | undefined, mu
     );
     return [{ name, path, ...settings, ...refs, origins: { path: pathSource, ...origins } }];
   });
-  config.home_extensions = Object.fromEntries([...members].map(([id, merged]) => [id, [...merged.values()]]));
+  config.home_extensions = Object.fromEntries(members);
 
   if (!unreadable) {
     for (const [id, file] of extensionSources) {

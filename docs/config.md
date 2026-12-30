@@ -67,7 +67,7 @@ protected_refs = ["main"]
 | `worktree_dir` | string | `all_worktrees` | Where a repo keeps its worktrees, relative to the repo |
 | `default_layout` | string | none | Name of a layout in `[layouts]` |
 | `default_agent` | string | none | Agent to use when nothing else sets one |
-| `mux` | string | none | Terminal multiplexer for [views](views.md#choose-a-multiplexer), such as `herdr`. `--mux` and `BENCH_MUX` win over it |
+| `mux` | string | none | Terminal multiplexer for [sessions](sessions.md#choose-a-multiplexer), such as `herdr`. `--mux` and `BENCH_MUX` win over it |
 | `review_command` | command | none | Command that starts a review |
 | `trusted_roots` | list of paths | `[]` | See [Trust](#trust) |
 | `[homes]` | name = path | none | Your [homes](#homes) |
@@ -96,7 +96,7 @@ protected_refs = ["main"]
 | `trusted_roots` | Both lists count |
 | `[homes]` | Local adds homes. The same name replaces the path |
 | `[layouts]` | Local adds layouts. The same name replaces the whole layout |
-| `[home_extensions]` | Local adds members. The same member name replaces the whole member |
+| `[home_extensions]` | Local adds members. The same member name replaces the member, except `protected_refs`, which add up |
 | `[repos]` | Local adds repos. For the same name, it replaces the fields and hook phases it sets, except `protected_refs`, which add up. It needs `path` only for a new name |
 
 Two homes can't point to the same repo. TOML itself rejects a name that appears twice in one file.
@@ -126,7 +126,7 @@ argv = ["bun", "test"]
 - **In a worktree or a normal clone:** the file in that worktree, committed or not. If it has none, the repo has none.
 - **In a bare repo, or through a home or member name:** the file in `<repo>/<worktree_dir>/<default branch>`. If there is none, the one committed at `HEAD`.
 
-`bench wt add`, `open`, `merge`, and `remove`, and `bench view open`, always use the second rule in a bare repo, and the main worktree's file in a normal clone. The same hooks, layout, and protected refs then apply wherever you run them.
+`bench wt add`, `merge`, and `remove`, and `bench session open`, always use the second rule in a bare repo, and the main worktree's file in a normal clone. The same hooks, layout, and protected refs then apply wherever you run them.
 
 For the second case, `worktree_dir` and the default branch come from your global config, then from the repo's `HEAD`. bench can't use `.bench.toml` to find `.bench.toml`.
 
@@ -160,7 +160,7 @@ A field you leave out changes nothing. A `.bench.toml` with only hooks keeps you
 
 ### Protected refs
 
-`protected_refs` add up instead. bench protects the default branch, plus every ref listed in `[repos.<name>]`, in `.bench.toml`, or by any home the repo is a member of. `config.toml` and `config.local.toml` add up too. Each of these can add protection but never remove it. `bench config show --repo <repo>` says which files protect each ref.
+`protected_refs` add up instead. bench protects the default branch, plus every ref listed in `[repos.<name>]`, in `.bench.toml`, or by any home the repo is a member of. `config.toml`, `config.local.toml`, and [home extensions](#homes) add up too. Each of these can add protection but never remove it. `bench config show --repo <repo>` says which files protect each ref.
 
 ### Conflicts
 
@@ -231,6 +231,7 @@ A home is a repo that groups others. It says which agents can work there and whi
 env_var = "HQ_HOME"
 allowed_agents = ["claude", "codex"]
 default_agent = "claude"
+self_review_prefix = "HQ"
 
 [home.members.app]
 path = "~/code/app"
@@ -249,6 +250,7 @@ target_branch = "main"
 | `env_var` | string | required | Environment variable for the home. Capital letters, digits, and `_`, starting with a letter |
 | `allowed_agents` | list of strings | required | At least one agent name, without repeats |
 | `default_agent` | string | required | One of `allowed_agents` |
+| `self_review_prefix` | string | none | Prefix for reviews of the home itself |
 | `members` | table | none | One table per member |
 
 Each member:
@@ -276,11 +278,11 @@ path = "~/code/side-project"
 review_prefix = "SIDE"
 ```
 
-An extension replaces a member with the same name.
+An extension replaces a member with the same name, except its `protected_refs`: those add up. If it changes the `path`, they apply to the repo at the new path.
 
 ## Layouts
 
-A layout says which tabs a space in your terminal multiplexer gets. [views.md](views.md) explains how bench picks and opens one. `<agent>` in a `command` or `shell` stands for the agent.
+A layout says which tabs a space in your terminal multiplexer gets. [sessions.md](sessions.md) explains how bench picks and opens one. `<agent>` in a `command` or `shell` stands for the agent.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
