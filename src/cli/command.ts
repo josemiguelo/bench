@@ -2,6 +2,7 @@ import type { Env } from "../core/env.ts";
 import { BenchError } from "../core/errors.ts";
 import type { FlagValues } from "./args.ts";
 import { type ArgumentSpec, commandUsage, type DocumentedFlags } from "./help.ts";
+import type { Style } from "./style.ts";
 
 type ArgumentValues<A extends readonly ArgumentSpec[]> = {
   readonly [Spec in A[number] as Spec["name"]]: Spec["required"] extends true ? string : string | undefined;
@@ -18,11 +19,14 @@ export interface CommandInput<
   readonly env: Env;
   /** Absolute path of the directory bench runs in. */
   readonly cwd: string;
+  /** For `human` only, never for `data`. */
+  readonly style: Style;
 }
 
 export interface CommandResult {
   /** What `--json` prints as `data`. */
   readonly data: unknown;
+  /** The result as text, styled with the `style` the command got. */
   readonly human: string;
   /** Set when only part of the work failed. bench prints the result and the error, and exits with its code. */
   readonly error?: BenchError;

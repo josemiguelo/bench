@@ -1,11 +1,12 @@
-import { BenchError, type ErrorCode, type ErrorDetails, formatIssue } from "../../core/errors.ts";
+import { BenchError, type ErrorCode, type ErrorDetails } from "../../core/errors.ts";
 import type { RepoLocation } from "../../git/repo.ts";
-import { type Comparison, listWorktrees, showWorktree, type Worktree } from "../../git/worktrees.ts";
+import { type Comparison, listWorktrees, showWorktree, type Worktree, type WorktreeStatus } from "../../git/worktrees.ts";
 import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
 import { type KnownRepo, listKnownRepos, locateTarget } from "../../repos/target.ts";
 import { openNamedRepo } from "../../repos/workspace.ts";
 import { defineCommand } from "../command.ts";
-import { formatBlock, formatTable, plural } from "../format.ts";
+import { formatBlock, formatLocated, formatStyledIssue, formatTable, plural, withOrigin } from "../format.ts";
+import type { Style } from "../style.ts";
 import { CONFIG_FLAGS, homeWarnings, type OpenedWorkspace, openWorkspace, REPO_FLAGS } from "./shared.ts";
 
 /** What `wt` commands report about a repo. */
@@ -31,11 +32,11 @@ export const wtList = defineCommand({
       throw new BenchError("USAGE_ERROR", "You can't use '--all' and '--repo' together.", { hint: "Keep one of them." });
     }
     const workspace = await openWorkspace(input);
-    if (input.flags.all) return listAll(workspace);
+    if (input.flags.all) return listAll(workspace, input.style);
 
     const { homes } = workspace;
     const { repo, warnings } = await listRepo(workspace, await locateTarget(workspace, homes, input.flags.repo));
-    return { data: { repos: [repo] }, human: formatRepo(repo), warnings: withoutRepeats([...homeWarnings(homes), ...warnings]) };
+    return { data: { repos: [repo] }, human: formatRepo(input.style, repo), warnings: withoutRepeats([...homeWarnings(homes), ...warnings]) };
   },
 });
 
@@ -50,7 +51,7 @@ export const wtShow = defineCommand({
     const worktree = await showWorktree(git, { ...repo, location }, input.args.name);
     return {
       data: { repo: summarize(repo), worktree },
-      human: formatWorktree(repo, worktree),
+      human: formatWorktree(input.style, repo, worktree),
       warnings: withoutRepeats([...homeWarnings(homes), ...repo.warnings]),
     };
   },
@@ -65,7 +66,7 @@ async function listRepo(
   return { repo: { ...summarize(repo), worktrees }, warnings: repo.warnings };
 }
 
-async function listAll(workspace: OpenedWorkspace) {
+async function listAll(workspace: OpenedWorkspace, style: Style) {
   const { git, homes, config } = workspace;
   const known = listKnownRepos(workspace, homes);
   if (known.length === 0) {
@@ -101,7 +102,7 @@ async function listAll(workspace: OpenedWorkspace) {
     ...homeWarnings(homes.filter(({ bare_path }) => !failedPaths.has(bare_path))),
     ...results.flatMap((result) => ("error" in result ? [] : result.warnings)),
   ]);
-  return { data: { repos }, human: repos.map(formatRepo).join("\n\n"), error, warnings };
+  return { data: { repos }, human: repos.map((repo) => formatRepo(style, repo)).join("\n\n"), error, warnings };
 }
 
 /** The repo can itself be a home, and then both report the same problem. */
@@ -125,76 +126,95 @@ export function summarize(repo: ResolvedRepo): RepoSummary {
   return { name, path, bare, trusted, bench_file, default_branch, default_branch_source };
 }
 
-function formatRepo(repo: ListedRepo | FailedRepo): string {
-  const title = `${repo.name} (${repo.path})`;
+function formatRepo(style: Style, repo: ListedRepo | FailedRepo): string {
+  const title = formatLocated(style, repo.name, repo.path);
   if ("error" in repo) {
     const issues = repo.error.details?.issues ?? [];
-    return [title, `  error: ${repo.error.message}`, ...issues.map((issue) => `    ${formatIssue(issue)}`)].join("\n");
+    return [
+      title,
+      `  ${style.errorBold("error:")} ${repo.error.message}`,
+      ...issues.map((issue) => `    ${formatStyledIssue(style, issue)}`),
+    ].join("\n");
   }
-  const intro = `${title}\n  default branch: ${formatDefaultBranch(repo)}`;
-  if (repo.worktrees.length === 0) return `${intro}\n  No worktrees.`;
+  const intro = `${title}\n  ${style.label("default branch:")} ${formatDefaultBranch(style, repo)}`;
+  if (repo.worktrees.length === 0) return `${intro}\n  ${style.dim("No worktrees.")}`;
+  const versus = repo.default_branch === null ? "VS origin default" : `VS origin/${repo.default_branch}`;
+  const headers = ["NAME", "BRANCH", "STATUS", versus, "FLAGS", "PATH"].map(style.section);
   const rows = repo.worktrees.map((worktree) => [
     worktree.handle,
-    worktree.branch ?? "-",
-    worktree.status,
-    formatComparison(worktree.vs_origin_default),
-    formatFlags(worktree),
-    worktree.path,
+    worktree.branch ?? style.dim("-"),
+    STATUS_ROLES[worktree.status](style),
+    formatComparison(style, worktree.vs_origin_default),
+    formatFlags(style, worktree),
+    style.dim(worktree.path),
   ]);
-  const versus = repo.default_branch === null ? "VS origin default" : `VS origin/${repo.default_branch}`;
-  return `${intro}\n${formatTable([["NAME", "BRANCH", "STATUS", versus, "FLAGS", "PATH"], ...rows], "  ")}`;
+  return `${intro}\n${formatTable([headers, ...rows], "  ")}`;
 }
 
-export function formatDefaultBranch(repo: RepoSummary): string {
-  if (repo.default_branch === null) return "unknown";
+function formatDefaultBranch(style: Style, repo: RepoSummary): string {
+  if (repo.default_branch === null) return style.warn("unknown");
   const source = { config: "global config", repo: repo.bench_file, unknown: "unknown" } as Record<string, string | null>;
-  return `${repo.default_branch} (from ${source[repo.default_branch_source] ?? repo.default_branch_source})`;
+  return withOrigin(style, style.accent(repo.default_branch), source[repo.default_branch_source] ?? repo.default_branch_source);
 }
 
-function formatFlags(worktree: Worktree): string {
+function formatFlags(style: Style, worktree: Worktree): string {
   const flags = [
     worktree.is_main && "main-worktree",
-    worktree.is_default && "default",
-    worktree.is_protected && "protected",
-    worktree.detached && "detached",
-    worktree.locked && "locked",
-    worktree.prunable && "prunable",
-    !worktree.exists && "missing",
+    worktree.is_default && style.accent("default"),
+    worktree.is_protected && style.badge("protected"),
+    worktree.detached && style.warn("detached"),
+    worktree.locked && style.error("locked"),
+    worktree.prunable && style.error("prunable"),
+    !worktree.exists && style.error("missing"),
   ].filter((flag) => flag !== false);
-  return flags.join(",") || "-";
+  return flags.join(style.dim(",")) || style.dim("-");
 }
 
-function formatComparison(comparison: Comparison): string {
-  if (comparison.status === "unknown") return "unknown";
+function formatComparison(style: Style, comparison: Comparison): string {
+  if (comparison.status === "unknown") return style.warn("unknown");
   const { ahead, behind } = comparison;
-  const parts = [ahead > 0 && `${ahead} ahead`, behind > 0 && `${behind} behind`].filter((part) => part !== false);
-  return parts.join(", ") || "even";
+  const parts = [ahead > 0 && style.ok(`${ahead} ahead`), behind > 0 && style.warn(`${behind} behind`)];
+  return parts.filter((part) => part !== false).join(", ") || style.dim("even");
 }
 
-function formatWorktree(repo: RepoSummary, worktree: Worktree): string {
+/** The status, with the reason when bench can't tell. */
+export function formatStatus(style: Style, worktree: WorktreeStatus): string {
+  const status = STATUS_ROLES[worktree.status](style);
+  return worktree.status === "unknown" ? withReason(style, status, worktree.status_reason) : status;
+}
+
+const STATUS_ROLES: Record<WorktreeStatus["status"], (style: Style) => string> = {
+  clean: (style) => style.ok("clean"),
+  dirty: (style) => style.warn("dirty"),
+  unknown: (style) => style.error("unknown"),
+};
+
+function formatWorktree(style: Style, repo: RepoSummary, worktree: Worktree): string {
+  const none = style.dim("none");
   const compared = (comparison: Comparison): string =>
-    formatComparison(comparison) + (comparison.status === "unknown" ? ` (${comparison.reason})` : "");
-  return formatBlock(worktree.handle, [
-    ["repo", `${repo.name} (${repo.path})`],
-    ["default branch", formatDefaultBranch(repo)],
+    withReason(style, formatComparison(style, comparison), comparison.status === "unknown" ? comparison.reason : undefined);
+  const yesNo = (value: boolean, yes: (text: string) => string, reason?: string): string =>
+    value ? withReason(style, yes("yes"), reason) : style.dim("no");
+  return formatBlock(style, style.header(worktree.handle), [
+    ["repo", formatLocated(style, repo.name, repo.path)],
+    ["default branch", formatDefaultBranch(style, repo)],
     ["path", worktree.path],
-    ["exists", yesNo(worktree.exists)],
-    ["branch", worktree.branch ?? "none"],
-    ["ref", worktree.ref ?? "none"],
-    ["head_oid", worktree.head_oid ?? "none"],
-    ["status", worktree.status === "unknown" ? `unknown (${worktree.status_reason})` : worktree.status],
+    ["exists", worktree.exists ? style.ok("yes") : style.error("no")],
+    ["branch", worktree.branch === null ? none : style.accent(worktree.branch)],
+    ["ref", worktree.ref ?? none],
+    ["head_oid", worktree.head_oid ?? none],
+    ["status", formatStatus(style, worktree)],
     [`vs ${worktree.vs_origin_default.ref ?? "origin default"}`, compared(worktree.vs_origin_default)],
     [`vs ${worktree.vs_local_default.ref ?? "local default"}`, compared(worktree.vs_local_default)],
-    ["main worktree", yesNo(worktree.is_main)],
-    ["default", yesNo(worktree.is_default)],
-    ["protected", yesNo(worktree.is_protected)],
-    ["detached", yesNo(worktree.detached)],
-    ["locked", yesNo(worktree.locked, worktree.lock_reason)],
-    ["prunable", yesNo(worktree.prunable, worktree.prunable_reason)],
+    ["main worktree", yesNo(worktree.is_main, style.bold)],
+    ["default", yesNo(worktree.is_default, style.accent)],
+    ["protected", yesNo(worktree.is_protected, style.badge)],
+    ["detached", yesNo(worktree.detached, style.warn)],
+    ["locked", yesNo(worktree.locked, style.error, worktree.lock_reason)],
+    ["prunable", yesNo(worktree.prunable, style.error, worktree.prunable_reason)],
   ]);
 }
 
-function yesNo(value: boolean, reason?: string): string {
-  if (!value) return "no";
-  return reason === undefined ? "yes" : `yes (${reason})`;
+function withReason(style: Style, value: string, reason: string | undefined): string {
+  return reason === undefined ? value : `${value} ${style.dim(`(${reason})`)}`;
 }

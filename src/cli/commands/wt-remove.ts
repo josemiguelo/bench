@@ -4,8 +4,9 @@ import { type HookResult, runHooks } from "../../core/hooks.ts";
 import { planRemove, type RemovePlan, runCommand } from "../../git/mutate.ts";
 import { findWorktree, listRegistered, type RegisteredWorktree } from "../../git/worktrees.ts";
 import { type CommandResult, defineCommand } from "../command.ts";
-import { formatArgv, formatBlock } from "../format.ts";
-import { summarize, withoutRepeats } from "./wt.ts";
+import { formatArgv, formatBlock, formatOutcome } from "../format.ts";
+import type { Style } from "../style.ts";
+import { formatStatus, summarize, withoutRepeats } from "./wt.ts";
 import {
   CHANGE_FLAGS,
   type ChangeTarget,
@@ -27,7 +28,7 @@ export const wtRemove = defineCommand({
   },
   args: [{ name: "name", required: false }],
   async run(input): Promise<CommandResult> {
-    const { flags, args, env } = input;
+    const { flags, args, env, style } = input;
     if (flags["force-branch"] && !flags["delete-branch"]) {
       throw new BenchError("USAGE_ERROR", "'--force-branch' only works together with '--delete-branch'.");
     }
@@ -51,7 +52,7 @@ export const wtRemove = defineCommand({
     if (flags.plan) {
       const { plan, hooks, blockers } = await prepare();
       return {
-        ...reportPlan(target, plan, hooks, blockers),
+        ...reportPlan(style, target, plan, hooks, blockers),
         warnings: withoutRepeats([...target.warnings, ...plan.warnings]),
       };
     }
@@ -64,7 +65,7 @@ export const wtRemove = defineCommand({
       const warnings = [...target.warnings, ...plan.warnings];
       const outcome: Outcome = { removed: false, branch_deleted: false, hooks: [] };
       const finish = (error?: BenchError): CommandResult => ({
-        ...reportOutcome(target, plan, outcome),
+        ...reportOutcome(style, target, plan, outcome),
         error,
         warnings: withoutRepeats(warnings),
       });
@@ -119,7 +120,7 @@ function findPath(registered: RegisteredWorktree[], path: string): RegisteredWor
   return match;
 }
 
-function reportPlan({ repo }: ChangeTarget, plan: RemovePlan, hooks: HookPlan, blockers: BenchError[]) {
+function reportPlan(style: Style, { repo }: ChangeTarget, plan: RemovePlan, hooks: HookPlan, blockers: BenchError[]) {
   const { worktree, command, branch } = plan;
   const { command: branchCommand, ...branchPlan } = branch;
   const commands = [command, ...(branchCommand === null ? [] : [branchCommand])];
@@ -132,33 +133,34 @@ function reportPlan({ repo }: ChangeTarget, plan: RemovePlan, hooks: HookPlan, b
       commands,
       ...describePlan(hooks, blockers),
     },
-    human: formatBlock(`Plan: remove worktree '${worktree.handle}' from ${repo.name}`, [
+    human: formatBlock(style, `${style.section("Plan:")} remove worktree '${style.accent(worktree.handle)}' from ${style.bold(repo.name)}`, [
       ["path", worktree.path],
-      ["status", worktree.status === "unknown" ? `unknown (${worktree.status_reason})` : worktree.status],
-      ["branch", formatBranchPlan(plan)],
-      ["commands", commands.map(formatArgv)],
-      ...planFields(hooks, blockers),
+      ["status", formatStatus(style, worktree)],
+      ["branch", formatBranchPlan(style, plan)],
+      ["commands", commands.map((argv) => formatArgv(style, argv))],
+      ...planFields(style, hooks, blockers),
     ]),
   };
 }
 
-function formatBranchPlan({ branch }: RemovePlan): string {
-  if (branch.name === null) return "none (detached)";
-  if (branch.action === "keep") return `${branch.name} (keep)`;
+function formatBranchPlan(style: Style, { branch }: RemovePlan): string {
+  if (branch.name === null) return style.dim("none (detached)");
+  if (branch.action === "keep") return `${style.accent(branch.name)} ${style.dim("(keep)")}`;
   const merged = branch.merged === null ? "can't tell if it is merged" : branch.merged ? "merged" : "not merged";
-  return `${branch.name} (delete, ${merged})`;
+  return `${style.accent(branch.name)} ${style.warn(`(delete, ${merged})`)}`;
 }
 
-function reportOutcome({ repo }: ChangeTarget, { worktree, branch }: RemovePlan, outcome: Outcome) {
+function reportOutcome(style: Style, { repo }: ChangeTarget, { worktree, branch }: RemovePlan, outcome: Outcome) {
   const { removed, branch_deleted, hooks } = outcome;
-  const title = removed ? `Removed worktree '${worktree.handle}' from ${repo.name}` : `Kept worktree '${worktree.handle}'`;
+  const handle = style.accent(worktree.handle);
+  const title = removed ? `Removed worktree '${handle}' from ${style.bold(repo.name)}` : `Kept worktree '${handle}'`;
   const fate = branch_deleted ? "deleted" : "kept";
   return {
     data: { repo: summarize(repo), worktree, removed, branch: { name: branch.name, deleted: branch_deleted }, hooks },
-    human: formatBlock(title, [
+    human: formatBlock(style, formatOutcome(style, removed, title), [
       ["path", worktree.path],
-      ["branch", branch.name === null ? "none (detached)" : `${branch.name} (${fate})`],
-      ...resultField("pre_remove", hooks),
+      ["branch", branch.name === null ? style.dim("none (detached)") : `${style.accent(branch.name)} ${style.dim(`(${fate})`)}`],
+      ...resultField(style, "pre_remove", hooks),
     ]),
   };
 }

@@ -9,8 +9,9 @@ import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
 import { locateTarget } from "../../repos/target.ts";
 import type { FlagValues } from "../args.ts";
 import type { CommandInput } from "../command.ts";
-import { type Field, formatArgv } from "../format.ts";
+import { type Field, formatArgv, formatFailClosed, formatNotes, formatOutcome, formatTrust } from "../format.ts";
 import type { DocumentedFlags } from "../help.ts";
+import { type Style, stripAnsi } from "../style.ts";
 import { CONFIG_FLAGS, homeWarnings, type OpenedWorkspace, openWorkspace, REPO_FLAGS } from "./shared.ts";
 
 /** Flags for every command that changes worktrees. */
@@ -83,39 +84,49 @@ export function describePlan(hooks: HookPlan, blockers: readonly BenchError[]) {
   };
 }
 
-export function planFields({ phase, skipped, hooks }: HookPlan, blockers: readonly BenchError[]): Field[] {
+export function planFields(style: Style, { phase, skipped, hooks }: HookPlan, blockers: readonly BenchError[]): Field[] {
   return [
     [
       `${phase} hooks${skipped ? " (skipped)" : ""}`,
       hooks.map(({ name, argv, source, trusted, timeout_ms, fail_closed }) => {
         const notes = [
-          `from ${source}`,
-          trusted ? "trusted" : "NOT TRUSTED",
-          `fail_closed ${fail_closed}`,
-          ...(timeout_ms === undefined ? [] : [`timeout_ms ${timeout_ms}`]),
+          style.dim(`from ${source}`),
+          formatTrust(style, trusted),
+          formatFailClosed(style, fail_closed),
+          ...(timeout_ms === undefined ? [] : [style.dim(`timeout_ms ${timeout_ms}`)]),
         ];
-        return `${name === undefined ? "" : `${name}: `}${formatArgv(argv)} (${notes.join(", ")})`;
+        return `${name === undefined ? "" : `${style.bold(name)}: `}${formatArgv(style, argv)} ${formatNotes(style, notes)}`;
       }),
     ],
-    ["can proceed", blockers.length === 0 ? "yes" : "no"],
+    ["can proceed", formatOutcome(style, blockers.length === 0, blockers.length === 0 ? style.ok("yes") : style.error("no"))],
     ...(blockers.length === 0
       ? []
-      : [["blockers", blockers.map(({ code, message }) => `${code}: ${message}`)] satisfies Field]),
+      : [
+          [
+            "blockers",
+            blockers.map(({ code, message }) => formatOutcome(style, false, `${style.errorBold(code)}: ${message}`)),
+          ] satisfies Field,
+        ]),
   ];
 }
 
 /** Each hook with its result, and its output below it. */
-export function resultField(phase: HookPhase, results: readonly HookResult[]): Field[] {
+export function resultField(style: Style, phase: HookPhase, results: readonly HookResult[]): Field[] {
   if (results.length === 0) return [];
   const lines = results.flatMap(({ name, argv, status, reason, stdout, stderr }) => [
-    `${name ?? formatArgv(argv)}: ${status === "ok" ? "ok" : `failed, ${reason}`}`,
-    ...outputLines(stdout),
-    ...outputLines(stderr),
+    formatOutcome(
+      style,
+      status === "ok",
+      `${name === undefined ? formatArgv(style, argv) : style.bold(name)}: ${status === "ok" ? "ok" : `failed, ${reason}`}`,
+    ),
+    ...outputLines(style, stdout),
+    ...outputLines(style, stderr),
   ]);
   return [[`${phase} hooks`, lines]];
 }
 
-function outputLines(output: string): string[] {
-  const text = output.trimEnd();
-  return text === "" ? [] : text.split("\n").map((line) => `  | ${line}`);
+/** Without the hook's own escape codes, which could change the lines that follow. */
+function outputLines(style: Style, output: string): string[] {
+  const text = stripAnsi(output).trimEnd();
+  return text === "" ? [] : text.split("\n").map((line) => `  ${style.dim(`| ${line}`)}`);
 }

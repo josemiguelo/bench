@@ -1,4 +1,6 @@
 import type { FlagSpec } from "./args.ts";
+import { formatTable } from "./format.ts";
+import type { Style } from "./style.ts";
 
 /** A flag spec with the text help shows for it. */
 export interface DocumentedFlag extends FlagSpec {
@@ -92,35 +94,35 @@ export function hasCommand(group: CommandGroup, name: string): boolean {
   return Object.hasOwn(group.commands, name);
 }
 
-export function rootHelp(): string {
+export function rootHelp(style: Style): string {
   return [
-    "bench - your worktrees, terminal views, and agent sessions in one CLI",
+    formatTitle(style, "bench", "your worktrees, terminal views, and agent sessions in one CLI"),
     "",
-    "Usage: bench <group> <command> [flags] [-- <args>...]",
+    formatUsage(style, "bench <group> <command> [flags] [-- <args>...]"),
     "",
-    "Groups:",
-    formatRows(COMMAND_GROUPS.map((group) => [group.name, group.summary])),
+    style.section("Groups:"),
+    formatNames(style, COMMAND_GROUPS.map((group) => [group.name, group.summary])),
     "",
-    "Flags:",
-    formatRows(flagRows(GLOBAL_FLAGS)),
+    style.section("Flags:"),
+    formatNames(style, flagRows(GLOBAL_FLAGS)),
     "",
-    "Run 'bench <group> --help' to see a group's commands.",
+    `Run '${formatSyntax(style, "bench <group> --help")}' to see a group's commands.`,
   ].join("\n");
 }
 
-export function groupHelp(group: CommandGroup): string {
+export function groupHelp(style: Style, group: CommandGroup): string {
   return [
-    `bench ${group.name} - ${group.summary}`,
+    formatTitle(style, `bench ${group.name}`, group.summary),
     "",
-    `Usage: bench ${group.name} <command> [flags] [-- <args>...]`,
+    formatUsage(style, `bench ${group.name} <command> [flags] [-- <args>...]`),
     "",
-    "Commands:",
-    formatRows(Object.entries(group.commands)),
+    style.section("Commands:"),
+    formatNames(style, Object.entries(group.commands)),
     "",
-    "Flags:",
-    formatRows(flagRows(GLOBAL_FLAGS)),
+    style.section("Flags:"),
+    formatNames(style, flagRows(GLOBAL_FLAGS)),
     "",
-    `Run 'bench ${group.name} <command> --help' to see a command's flags.`,
+    `Run '${formatSyntax(style, `bench ${group.name} <command> --help`)}' to see a command's flags.`,
   ].join("\n");
 }
 
@@ -132,19 +134,22 @@ export function commandUsage(path: string, args: readonly ArgumentSpec[]): strin
 
 /** Help for one command, including the flags only it accepts. */
 export function commandHelp(
+  style: Style,
   group: CommandGroup,
   name: string,
   { flags, args }: { flags: DocumentedFlags; args: readonly ArgumentSpec[] },
 ): string {
   return [
-    `bench ${group.name} ${name} - ${group.commands[name] ?? ""}`,
+    formatTitle(style, `bench ${group.name} ${name}`, group.commands[name] ?? ""),
     "",
-    `Usage: ${commandUsage(`${group.name} ${name}`, args)}`,
+    formatUsage(style, commandUsage(`${group.name} ${name}`, args)),
     "",
-    "Flags:",
-    formatRows([...flagRows(flags), ...flagRows(GLOBAL_FLAGS)]),
+    style.section("Flags:"),
+    formatNames(style, [...flagRows(flags), ...flagRows(GLOBAL_FLAGS)]),
   ].join("\n");
 }
+
+type Row = readonly [syntax: string, summary: string];
 
 function flagRows(flags: DocumentedFlags): Row[] {
   return Object.entries(flags).map(([name, flag]) => {
@@ -154,9 +159,19 @@ function flagRows(flags: DocumentedFlags): Row[] {
   });
 }
 
-type Row = readonly [label: string, summary: string];
+function formatTitle(style: Style, name: string, summary: string): string {
+  return `${style.header(name)} - ${summary}`;
+}
 
-function formatRows(rows: readonly Row[]): string {
-  const width = Math.max(...rows.map(([label]) => label.length));
-  return rows.map(([label, summary]) => `  ${label.padEnd(width)}  ${summary}`).join("\n");
+function formatUsage(style: Style, usage: string): string {
+  return `${style.section("Usage:")} ${formatSyntax(style, usage)}`;
+}
+
+function formatNames(style: Style, rows: readonly Row[]): string {
+  return formatTable(rows.map(([syntax, summary]) => [formatSyntax(style, syntax), summary]), "  ");
+}
+
+/** Highlights the words to type, and dims `<placeholders>` and `[optional parts]`. */
+function formatSyntax(style: Style, syntax: string): string {
+  return syntax.replace(/\[[^\]]*\]|<[^>]*>|[^\s[<]+/g, (part) => (/^[[<]/.test(part) ? style.dim(part) : style.accent(part)));
 }

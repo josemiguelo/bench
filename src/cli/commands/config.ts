@@ -14,7 +14,19 @@ import { locateTarget } from "../../repos/target.ts";
 import { loadBenchFile, type LoadedHome } from "../../repos/workspace.ts";
 import type { FlagValues } from "../args.ts";
 import { type CommandInput, defineCommand } from "../command.ts";
-import { type Field, formatArgv, formatBlock, plural } from "../format.ts";
+import {
+  type Field,
+  formatArgv,
+  formatBlock,
+  formatFailClosed,
+  formatFields,
+  formatNotes,
+  formatOutcome,
+  formatTrust,
+  plural,
+  withOrigin,
+} from "../format.ts";
+import type { Style } from "../style.ts";
 import { CONFIG_FLAGS, inspectWorkspace, noConfigMessage, type OpenedWorkspace, REPO_FLAGS } from "./shared.ts";
 
 const FLAGS = { ...REPO_FLAGS, ...CONFIG_FLAGS };
@@ -26,7 +38,7 @@ export const configShow = defineCommand({
     const { config, homes, repo, warnings } = await loadValid(input);
     const { home_extensions: _, ...global } = config;
     const data = { ...global, exists: config.files.length > 0, homes: homes.map(describeHome), repo };
-    return { data, human: formatConfig(config, homes, repo), warnings };
+    return { data, human: formatConfig(input.style, config, homes, repo), warnings };
   },
 });
 
@@ -34,6 +46,7 @@ export const configValidate = defineCommand({
   flags: FLAGS,
   args: [],
   async run(input) {
+    const { style } = input;
     const { config, homes, repo, warnings } = await loadValid(input);
     const counts = { homes: homes.length, layouts: config.layouts.length, repos: config.repos.length };
     const checked = [
@@ -45,14 +58,14 @@ export const configValidate = defineCommand({
     const exists = config.files.length > 0;
     const human = [
       exists
-        ? `Your config is valid: ${plural(counts.homes, "home")}, ${plural(counts.layouts, "layout")}, ${plural(counts.repos, "named repo")}.`
+        ? formatOutcome(
+            style,
+            true,
+            `Your config is valid: ${plural(counts.homes, "home")}, ${plural(counts.layouts, "layout")}, ${plural(counts.repos, "named repo")}.`,
+          )
         : noConfigMessage(config),
-      ...config.files.map((file) => `  ${file}`),
-      ...checked.map(({ name, bench_file, trusted }) =>
-        bench_file === null
-          ? `  ${name}: no .bench.toml (${trustLabel(trusted)})`
-          : `  ${name}: ${bench_file} (${trustLabel(trusted)})`,
-      ),
+      ...config.files.map((file) => `  ${style.dim(file)}`),
+      ...(checked.length === 0 ? [] : [formatFields(style, checked.map((entry) => checkedField(style, entry)), "  ")]),
     ].join("\n");
     return {
       data: { config_dir: config.config_dir, exists, files: config.files, valid: true, counts, repos: checked },
@@ -61,6 +74,10 @@ export const configValidate = defineCommand({
     };
   },
 });
+
+function checkedField(style: Style, repo: { name: string; bench_file: string | null; trusted: boolean }): Field {
+  return [repo.name, `${style.dim(repo.bench_file ?? "no .bench.toml")} ${formatNotes(style, [formatTrust(style, repo.trusted)])}`];
+}
 
 interface ValidConfig {
   config: GlobalConfig;
@@ -106,36 +123,42 @@ function describeHome({ settings, issues: _, warnings: __, ...home }: LoadedHome
   return { ...home, ...settings };
 }
 
-function trustLabel(trusted: boolean): string {
-  return trusted ? "trusted" : "not trusted";
-}
-
-function formatConfig(config: GlobalConfig, homes: readonly LoadedHome[], repo: ValidConfig["repo"]): string {
+function formatConfig(style: Style, config: GlobalConfig, homes: readonly LoadedHome[], repo: ValidConfig["repo"]): string {
   const sections =
     config.files.length === 0
       ? [noConfigMessage(config)]
       : [
-          formatBlock("Global config", globalFields(config)),
-          formatSection("Homes", homes, (home) => [home.id, homeFields(home)]),
-          formatSection("Layouts", config.layouts, (layout) => [
+          formatBlock(style, style.section("Global config"), globalFields(style, config)),
+          formatSection(style, "Homes", homes, (home) => [home.id, homeFields(style, home)]),
+          formatSection(style, "Layouts", config.layouts, (layout) => [
             layout.name,
-            [...layoutFields(layout), ["source", layout.source]],
+            [...layoutFields(style, layout), ["source", style.dim(layout.source)]],
           ]),
-          formatSection("Repos", config.repos, (entry) => [entry.name, namedRepoFields(entry)]),
+          formatSection(style, "Repos", config.repos, (entry) => [entry.name, namedRepoFields(style, entry)]),
         ];
-  if (repo !== null) sections.push(formatBlock(`Repo: ${repo.name}`, repoFields(repo)));
+  if (repo !== null) sections.push(formatBlock(style, `${style.section("Repo:")} ${style.accent(repo.name)}`, repoFields(style, repo)));
   return sections.join("\n\n");
 }
 
-function formatSection<T>(title: string, items: readonly T[], describe: (item: T) => [string, Field[]]): string {
-  if (items.length === 0) return `${title}: none`;
-  return `${title}:\n${items.map((item) => formatBlock(...describe(item), "  ")).join("\n\n")}`;
+function formatSection<T>(
+  style: Style,
+  title: string,
+  items: readonly T[],
+  describe: (item: T) => [string, Field[]],
+): string {
+  const heading = style.section(`${title}:`);
+  if (items.length === 0) return `${heading} ${style.dim("none")}`;
+  const blocks = items.map((item) => {
+    const [name, fields] = describe(item);
+    return formatBlock(style, style.accent(name), fields, "  ");
+  });
+  return `${heading}\n${blocks.join("\n\n")}`;
 }
 
-function globalFields(config: GlobalConfig): Field[] {
+function globalFields(style: Style, config: GlobalConfig): Field[] {
   const from = (key: keyof GlobalConfig["origins"], value: string | undefined): Field => [
     key,
-    withOrigin(value ?? "none", config.origins[key]),
+    withOrigin(style, orNone(style, value), config.origins[key]),
   ];
   return [
     ["config_dir", config.config_dir],
@@ -143,95 +166,103 @@ function globalFields(config: GlobalConfig): Field[] {
     from("worktree_dir", config.worktree_dir),
     from("default_layout", config.default_layout),
     from("default_agent", config.default_agent),
-    from("review_command", config.review_command && formatArgv(config.review_command)),
+    from("review_command", config.review_command && formatArgv(style, config.review_command)),
     ["trusted_roots", config.trusted_roots],
   ];
 }
 
-function homeFields(home: LoadedHome): Field[] {
+function homeFields(style: Style, home: LoadedHome): Field[] {
   return [
     ["bare_path", home.bare_path],
-    ["trusted", home.trusted ? "yes" : "no"],
-    ["env_var", home.settings?.env_var ?? "none"],
-    ["allowed_agents", home.settings?.allowed_agents.join(", ") ?? "none"],
-    ["default_agent", home.settings?.default_agent ?? "none"],
-    ["members", formatMembers(home.members)],
-    ["bench_file", home.bench_file ?? "none"],
-    ["source", home.source],
+    ["trusted", formatTrusted(style, home.trusted)],
+    ["env_var", orNone(style, home.settings?.env_var)],
+    ["allowed_agents", home.settings?.allowed_agents.join(", ") ?? style.dim("none")],
+    ["default_agent", orNone(style, home.settings?.default_agent)],
+    ["members", formatMembers(style, home.members)],
+    ["bench_file", orNone(style, home.bench_file)],
+    ["source", style.dim(home.source)],
   ];
 }
 
-function layoutFields(layout: Layout): Field[] {
+function layoutFields(style: Style, layout: Layout): Field[] {
   return [
-    ["default_agent", layout.default_agent ?? "none"],
-    ["tabs", layout.tabs.map(formatTab)],
+    ["default_agent", orNone(style, layout.default_agent)],
+    ["tabs", layout.tabs.map((tab) => formatTab(style, tab))],
   ];
 }
 
 /** The path, and only the settings the entry has. */
-function namedRepoFields(repo: NamedRepo): Field[] {
+function namedRepoFields(style: Style, repo: NamedRepo): Field[] {
   const { path, origins, ...entry } = repo;
   const format = (value: unknown): string => {
     if (typeof value === "string") return value;
-    return Array.isArray(value) ? value.join(", ") || "none" : formatLayout(value as Layout);
+    return Array.isArray(value) ? orNone(style, value.join(", ")) : formatLayout(value as Layout);
   };
   const settings = [...listSettings(entry)].flatMap(([name, value]): Field[] => {
     const phase = HOOK_PHASES.find((candidate) => name === `hooks.${candidate}`);
-    if (phase !== undefined) return [[name, (entry.hooks?.[phase] ?? []).map((hook) => withOrigin(formatHook(hook), origins[name]))]];
-    if (name === "protected_refs") return repo.protected_refs.length === 0 ? [] : [[name, formatProtectedRefs(repo)]];
-    if (name === "review_command") return [[name, withOrigin(formatArgv(entry.review_command ?? []), origins[name])]];
-    return [[name, withOrigin(format(value), origins[name])]];
+    if (phase !== undefined) {
+      const hooks = entry.hooks?.[phase] ?? [];
+      return [[name, hooks.map((hook) => withOrigin(style, formatHook(style, hook), origins[name]))]];
+    }
+    if (name === "protected_refs") return repo.protected_refs.length === 0 ? [] : [[name, formatProtectedRefs(style, repo)]];
+    if (name === "review_command") return [[name, withOrigin(style, formatArgv(style, entry.review_command ?? []), origins[name])]];
+    return [[name, withOrigin(style, format(value), origins[name])]];
   });
-  return [["path", withOrigin(path, origins.path)], ...settings];
+  return [["path", withOrigin(style, path, origins.path)], ...settings];
 }
 
-function repoFields(repo: NonNullable<ValidConfig["repo"]>): Field[] {
+function repoFields(style: Style, repo: NonNullable<ValidConfig["repo"]>): Field[] {
   const { origins } = repo;
+  const branch = repo.default_branch === null ? style.warn("unknown") : style.accent(repo.default_branch);
   return [
     ["path", repo.path],
-    ["bench_file", repo.bench_file ?? "none"],
-    ["trusted", repo.trusted ? "yes" : "no"],
-    ["default_branch", `${repo.default_branch ?? "unknown"} (from ${origins.default_branch ?? repo.default_branch_source})`],
+    ["bench_file", orNone(style, repo.bench_file)],
+    ["trusted", formatTrusted(style, repo.trusted)],
+    ["default_branch", withOrigin(style, branch, origins.default_branch ?? repo.default_branch_source)],
+    ["protected_refs", formatProtectedRefs(style, repo)],
+    ["worktree_dir", withOrigin(style, repo.worktree_dir, origins.worktree_dir)],
+    ["layout", withOrigin(style, orNone(style, repo.layout && formatLayout(repo.layout)), origins.layout)],
     [
-      "protected_refs",
-      formatProtectedRefs(repo),
+      "review_command",
+      withOrigin(style, orNone(style, repo.review_command && formatArgv(style, repo.review_command)), origins.review_command),
     ],
-    ["worktree_dir", withOrigin(repo.worktree_dir, origins.worktree_dir)],
-    ["layout", withOrigin(repo.layout === undefined ? "none" : formatLayout(repo.layout), origins.layout)],
-    ["review_command", withOrigin(repo.review_command ? formatArgv(repo.review_command) : "none", origins.review_command)],
-    ["depends_on", withOrigin(repo.depends_on.join(", ") || "none", origins.depends_on)],
+    ["depends_on", withOrigin(style, orNone(style, repo.depends_on.join(", ")), origins.depends_on)],
     [
       "hooks",
       HOOK_PHASES.flatMap((phase) =>
-        repo.hooks[phase].map((hook) => withOrigin(`${phase}: ${formatHook(hook)}`, origins[`hooks.${phase}`])),
+        repo.hooks[phase].map((hook) => withOrigin(style, `${phase}: ${formatHook(style, hook)}`, origins[`hooks.${phase}`])),
       ),
     ],
-    ...(repo.home === undefined ? [] : ownHomeFields(repo.home)),
-    ["member of", repo.memberships.map((member) => `${member.home}: ${formatMember(member)}`)],
+    ...(repo.home === undefined ? [] : ownHomeFields(style, repo.home)),
+    ["member of", repo.memberships.map((member) => `${member.home}: ${formatMember(style, member)}`)],
   ];
 }
 
-function formatProtectedRefs({ protected_refs, protected_ref_origins }: ProtectedRefs): string[] {
+function formatProtectedRefs(style: Style, { protected_refs, protected_ref_origins }: ProtectedRefs): string[] {
   return protected_refs.map((ref) => {
     const files = protected_ref_origins[ref]?.join(", ");
-    return files ? withOrigin(ref, files) : `${ref} (the default branch)`;
+    const name = style.badge(ref);
+    return files ? withOrigin(style, name, files) : `${name} ${style.dim("(the default branch)")}`;
   });
 }
 
-function ownHomeFields({ env_var, allowed_agents, default_agent, members }: HomeConfig): Field[] {
+function ownHomeFields(style: Style, { env_var, allowed_agents, default_agent, members }: HomeConfig): Field[] {
   return [
     ["home env_var", env_var],
     ["home allowed_agents", allowed_agents.join(", ")],
     ["home default_agent", default_agent],
-    ["home members", formatMembers(members)],
+    ["home members", formatMembers(style, members)],
   ];
 }
 
-function formatMembers(members: HomeConfig["members"]): string[] {
-  return members.map((member) => `${member.path}: ${formatMember(member)}`);
+function formatMembers(style: Style, members: HomeConfig["members"]): string[] {
+  return members.map((member) => `${member.path}: ${formatMember(style, member)}`);
 }
 
-function formatMember({ id, review_prefix, base_branch, target_branch, protected_refs, source }: Omit<Membership, "home">): string {
+function formatMember(
+  style: Style,
+  { id, review_prefix, base_branch, target_branch, protected_refs, source }: Omit<Membership, "home">,
+): string {
   const parts = [
     `${id}`,
     `review_prefix ${review_prefix}`,
@@ -239,28 +270,33 @@ function formatMember({ id, review_prefix, base_branch, target_branch, protected
     target_branch !== undefined && `target_branch ${target_branch}`,
     protected_refs !== undefined && `protected_refs ${protected_refs.join(" ")}`,
   ];
-  return withOrigin(parts.filter((part) => part !== false).join(", "), source);
+  return withOrigin(style, parts.filter((part) => part !== false).join(", "), source);
 }
 
-function withOrigin(value: string, source: string | undefined): string {
-  return source === undefined ? value : `${value} (from ${source})`;
+function orNone(style: Style, value: string | null | undefined): string {
+  return value || style.dim("none");
+}
+
+function formatTrusted(style: Style, trusted: boolean): string {
+  return trusted ? style.ok("yes") : style.warn("no");
 }
 
 function formatLayout(layout: string | Layout): string {
   return typeof layout === "string" ? layout : `inline, tabs ${layout.tabs.map(({ name }) => name).join(", ")}`;
 }
 
-function formatHook(hook: HookConfig): string {
+function formatHook(style: Style, hook: HookConfig): string {
   const notes = [
-    hook.timeout_ms !== undefined && `timeout_ms ${hook.timeout_ms}`,
-    `fail_closed ${hook.fail_closed}`,
-  ].filter(Boolean);
-  return `${hook.name === undefined ? "" : `${hook.name} `}${formatArgv(hook.argv)} (${notes.join(", ")})`;
+    ...(hook.timeout_ms === undefined ? [] : [style.dim(`timeout_ms ${hook.timeout_ms}`)]),
+    formatFailClosed(style, hook.fail_closed),
+  ];
+  const name = hook.name === undefined ? "" : `${style.bold(hook.name)} `;
+  return `${name}${formatArgv(style, hook.argv)} ${formatNotes(style, notes)}`;
 }
 
-function formatTab(tab: TabConfig): string {
-  const parts = [tab.name];
-  if (tab.command !== undefined) parts.push(`command ${formatArgv(tab.command)}`);
+function formatTab(style: Style, tab: TabConfig): string {
+  const parts = [style.bold(tab.name)];
+  if (tab.command !== undefined) parts.push(`command ${formatArgv(style, tab.command)}`);
   if (tab.shell !== undefined) parts.push(`shell ${JSON.stringify(tab.shell)}`);
-  return `${parts.join(": ")}${tab.focus ? " (focus)" : ""}`;
+  return `${parts.join(": ")}${tab.focus ? ` ${style.badge("(focus)")}` : ""}`;
 }

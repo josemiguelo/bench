@@ -3,7 +3,8 @@ import { type HookRun, runHooks } from "../../core/hooks.ts";
 import { type AddPlan, planAdd, runCommand } from "../../git/mutate.ts";
 import { inspectWorktree, listRegistered } from "../../git/worktrees.ts";
 import { type CommandResult, defineCommand } from "../command.ts";
-import { formatArgv, formatBlock } from "../format.ts";
+import { formatArgv, formatBlock, formatOutcome } from "../format.ts";
+import type { Style } from "../style.ts";
 import { summarize, withoutRepeats } from "./wt.ts";
 import {
   CHANGE_FLAGS,
@@ -26,7 +27,7 @@ export const wtAdd = defineCommand({
   },
   args: [{ name: "name", required: true }],
   async run(input): Promise<CommandResult> {
-    const { flags, args, env } = input;
+    const { flags, args, env, style } = input;
     if (flags.existing && flags.base !== undefined) {
       throw new BenchError("USAGE_ERROR", "You can't use '--base' with '--existing'.", {
         hint: "An existing branch already has its commits. Leave out one of them.",
@@ -46,7 +47,7 @@ export const wtAdd = defineCommand({
 
     if (flags.plan) {
       const { plan, hooks, blockers } = await prepare();
-      return { ...reportPlan(target, plan, hooks, blockers), warnings: withoutRepeats(warnings) };
+      return { ...reportPlan(style, target, plan, hooks, blockers), warnings: withoutRepeats(warnings) };
     }
 
     return lockTarget(target, input, async () => {
@@ -65,10 +66,10 @@ export const wtAdd = defineCommand({
       const worktree = await inspectWorktree(git, { ...repo, location }, created);
       return {
         data: { repo: summarize(repo), created: true, worktree, hooks: run.results },
-        human: formatBlock(`Created worktree '${plan.handle}' in ${repo.name}`, [
+        human: formatBlock(style, formatOutcome(style, true, `Created worktree '${style.accent(plan.handle)}' in ${style.bold(repo.name)}`), [
           ["path", plan.path],
-          ["branch", plan.existing ? plan.branch : `${plan.branch} (new, from ${plan.base})`],
-          ...resultField("post_add", run.results),
+          ["branch", style.accent(plan.branch) + (plan.existing ? "" : ` ${style.dim(`(new, from ${plan.base})`)}`)],
+          ...resultField(style, "post_add", run.results),
         ]),
         error: run.error,
         warnings: withoutRepeats([...warnings, ...run.warnings]),
@@ -77,16 +78,16 @@ export const wtAdd = defineCommand({
   },
 });
 
-function reportPlan({ repo }: ChangeTarget, plan: AddPlan, hooks: HookPlan, blockers: BenchError[]) {
+function reportPlan(style: Style, { repo }: ChangeTarget, plan: AddPlan, hooks: HookPlan, blockers: BenchError[]) {
   const { blockers: _, command, ...worktree } = plan;
   return {
     data: { repo: summarize(repo), plan: true, worktree, commands: [command], ...describePlan(hooks, blockers) },
-    human: formatBlock(`Plan: add worktree '${plan.handle}' to ${repo.name}`, [
+    human: formatBlock(style, `${style.section("Plan:")} add worktree '${style.accent(plan.handle)}' to ${style.bold(repo.name)}`, [
       ["path", plan.path],
-      ["branch", `${plan.branch} (${plan.existing ? "existing" : "new"})`],
-      ...(plan.base === null ? [] : [["base", `${plan.base} (${plan.base_oid ?? "not found"})`] as const]),
-      ["commands", [formatArgv(command)]],
-      ...planFields(hooks, blockers),
+      ["branch", `${style.accent(plan.branch)} ${style.dim(`(${plan.existing ? "existing" : "new"})`)}`],
+      ...(plan.base === null ? [] : [["base", `${plan.base} ${plan.base_oid === null ? style.error("(not found)") : style.dim(`(${plan.base_oid})`)}`] as const]),
+      ["commands", [formatArgv(style, command)]],
+      ...planFields(style, hooks, blockers),
     ]),
   };
 }

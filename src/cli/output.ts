@@ -1,14 +1,25 @@
-import { type BenchError, type ErrorCode, type ErrorDetails, formatIssue } from "../core/errors.ts";
+import type { BenchError, ErrorCode, ErrorDetails } from "../core/errors.ts";
+import { formatStyledIssue } from "./format.ts";
+import type { Style } from "./style.ts";
 
 /** Where output goes. Tests inject their own writers. */
 export interface CliIo {
   stdout(text: string): void;
   stderr(text: string): void;
+  /** Whether each stream is a terminal. Absent means no. */
+  readonly stdoutIsTTY?: boolean;
+  readonly stderrIsTTY?: boolean;
 }
 
 export const processIo: CliIo = {
   stdout: (text) => void process.stdout.write(text),
   stderr: (text) => void process.stderr.write(text),
+  get stdoutIsTTY() {
+    return Boolean(process.stdout.isTTY);
+  },
+  get stderrIsTTY() {
+    return Boolean(process.stderr.isTTY);
+  },
 };
 
 export interface SuccessEnvelope {
@@ -32,6 +43,8 @@ export interface OutputContext {
   readonly json: boolean;
   /** Command path as reported in the envelope, for example `wt list`. */
   readonly command: string;
+  /** For text on stderr. `human` arrives already styled for stdout. */
+  readonly stderrStyle: Style;
 }
 
 /** Writes a result to stdout: `human` as text, or `data` in the JSON envelope. */
@@ -46,7 +59,7 @@ export function writeSuccess(
     return;
   }
   context.io.stdout(`${human}\n`);
-  writeWarnings(context.io, warnings);
+  writeWarnings(context, warnings);
 }
 
 /** Writes an error: text to stderr, or the JSON envelope to stdout. `data` goes in the envelope only. */
@@ -72,14 +85,16 @@ export function writeError(
     });
     return;
   }
-  writeWarnings(context.io, warnings);
-  const lines = [`error: ${message}`, ...(details?.issues ?? []).map((issue) => `  ${formatIssue(issue)}`)];
-  if (hint !== undefined) lines.push(`hint: ${hint}`);
+  writeWarnings(context, warnings);
+  const style = context.stderrStyle;
+  const issues = details?.issues ?? [];
+  const lines = [`${style.errorBold("error:")} ${message}`, ...issues.map((issue) => `  ${formatStyledIssue(style, issue)}`)];
+  if (hint !== undefined) lines.push(`${style.accent("hint:")} ${hint}`);
   context.io.stderr(`${lines.join("\n")}\n`);
 }
 
-function writeWarnings(io: CliIo, warnings: readonly string[]): void {
-  for (const warning of warnings) io.stderr(`warning: ${warning}\n`);
+function writeWarnings({ io, stderrStyle }: OutputContext, warnings: readonly string[]): void {
+  for (const warning of warnings) io.stderr(`${stderrStyle.warnBold("warning:")} ${warning}\n`);
 }
 
 function writeEnvelope(io: CliIo, envelope: SuccessEnvelope | ErrorEnvelope): void {

@@ -21,6 +21,7 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/cli/args.ts` | Flag and argument parsing |
 | `src/cli/help.ts` | Command map, global flags, and help text |
 | `src/cli/command.ts` | The `Command` type: flags, arguments, and a handler |
+| `src/cli/style.ts` | Colors: the roles, when they are on, and measuring styled text |
 | `src/cli/format.ts` | Shared text formatting: fields, tables, lists |
 | `src/cli/commands/` | Command implementations, registered in `index.ts` |
 | `src/cli/output.ts` | Output writers and the JSON envelope |
@@ -64,12 +65,13 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - Guards fail closed. Never skip a hook silently, and never run one from an untrusted `.bench.toml`.
 - `src/cli/` never imports from `src/main.ts`.
 - Only `src/cli/output.ts` writes to stdout or stderr, always through `CliIo`.
-- Only the entrypoint block in `src/main.ts` reads `process.argv` or sets the exit code, and only `runCli` reads `process.env` or the current directory. Commands get `env` and `cwd` as input. Everything else throws `BenchError`.
+- Only `src/cli/style.ts` contains ANSI escape codes or names a color. Everything else calls a role, such as `style.warn`, on the `Style` it gets. Only `runCli` decides whether color is on.
+- Only the entrypoint block in `src/main.ts` reads `process.argv` or sets the exit code, and only `runCli` reads `process.env` or the current directory. Commands get `env`, `cwd`, and `style` as input. Everything else throws `BenchError`.
 - `COMMAND_GROUPS` in `src/cli/help.ts` is the only command list. Help and dispatch both read it.
 
 ## Add a command
 
-1. Define it with `defineCommand` in `src/cli/commands/`: its own flags and arguments, and a `run` that returns `{ data, human }`. `run` throws `BenchError` on failure and never prints. If only part of the work fails, it returns `error` next to the result.
+1. Define it with `defineCommand` in `src/cli/commands/`: its own flags and arguments, and a `run` that returns `{ data, human }`. `run` throws `BenchError` on failure and never prints. Style `human` only: `data` never contains escape codes from bench. If only part of the work fails, it returns `error` next to the result.
 2. Register it in `src/cli/commands/index.ts` under its path, such as `wt list`. The path must be in `COMMAND_GROUPS`.
 3. Document its `data` in `docs/cli-contract.md`.
 
@@ -86,6 +88,7 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - `wt` commands work without config. Never make a config file a requirement.
 - Never guess a default branch. Report `default_branch_source` with it.
 - No silent overrides: when one file changes a value another file sets for the same repo, warn and name both files. `protected_refs` only ever add up.
+- Text reads well without color. Color only repeats what the words or symbols already say. Pad with `formatBlock` and `formatTable`, never with `padEnd` on styled text.
 - Config checks collect every issue. They never stop at the first.
 - Error messages say what went wrong in plain words. Hints say what to do next.
 - Docs and comments are short, direct, and in the present tense.

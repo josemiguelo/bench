@@ -241,29 +241,29 @@ describe("config", () => {
     expect(stderr).toBe("");
     expect(exitCode).toBe(0);
     expect(stdout).toBe(`Global config
-  config_dir: ${VALID}
+  config_dir:     ${VALID}
   files:
     ${VALID}/config.toml
     ${VALID}/config.local.toml
-  worktree_dir: all_worktrees
+  worktree_dir:   all_worktrees
   default_layout: dev (from ${VALID}/config.toml)
-  default_agent: alpha (from ${VALID}/config.local.toml)
+  default_agent:  alpha (from ${VALID}/config.local.toml)
   review_command: none
   trusted_roots:
     ${hq.path}
 
 Homes:
   hq
-    bare_path: ${hq.path}
-    trusted: yes
-    env_var: HQ_HOME
+    bare_path:      ${hq.path}
+    trusted:        yes
+    env_var:        HQ_HOME
     allowed_agents: alpha, beta
-    default_agent: beta
+    default_agent:  beta
     members:
       ${app.path}: app, review_prefix APP, protected_refs release (from ${HQ_FILE})
       /srv/extra: extra, review_prefix X, target_branch main (from ${VALID}/config.local.toml)
-    bench_file: ${HQ_FILE}
-    source: ${VALID}/config.toml
+    bench_file:     ${HQ_FILE}
+    source:         ${VALID}/config.toml
 
 Layouts:
   dev
@@ -271,11 +271,11 @@ Layouts:
     tabs:
       edit: command ["vi", "."] (focus)
       logs: shell "tail -f *.log"
-    source: ${VALID}/config.toml
+    source:        ${VALID}/config.toml
 
 Repos:
   fork
-    path: /srv/fork (from ${VALID}/config.toml)
+    path:           /srv/fork (from ${VALID}/config.toml)
     default_branch: custom (from ${VALID}/config.toml)
     hooks.post_add:
       install ["bun", "install"] (timeout_ms 60000, fail_closed true) (from ${VALID}/config.toml)
@@ -301,8 +301,8 @@ Repos:
 
   test("show adds the current repo, with or without a .bench.toml, or the --repo target", async () => {
     const inHq = await runIn(hq.worktree("main"), ENV, "config", "show", "--config-dir", VALID);
-    expect(inHq.stdout).toContain(`Repo: hq\n  path: ${hq.path}\n  bench_file: ${HQ_FILE}\n  trusted: yes\n`);
-    expect(inHq.stdout).toContain("  default_branch: main (from HEAD)\n");
+    expect(inHq.stdout).toContain(`Repo: hq\n  path:                ${hq.path}\n  bench_file:          ${HQ_FILE}\n  trusted:             yes\n`);
+    expect(inHq.stdout).toContain("  default_branch:      main (from HEAD)\n");
 
     const inApp = await runIn(app.path, ENV, "config", "show", "--config-dir", VALID, "--json");
     const target = await run("config", "show", "--config-dir", VALID, "-R", "app", "--json");
@@ -320,7 +320,7 @@ Repos:
   test("validate reports counts, files, and trust", async () => {
     const human = await run("config", "validate", "--config-dir", VALID);
     expect(human.exitCode).toBe(0);
-    expect(human.stdout).toBe(`Your config is valid: 1 home, 1 layout, 1 named repo.
+    expect(human.stdout).toBe(`✔ Your config is valid: 1 home, 1 layout, 1 named repo.
   ${VALID}/config.toml
   ${VALID}/config.local.toml
   hq: ${HQ_FILE} (trusted)
@@ -343,7 +343,7 @@ Repos:
     const shown = await runIn(app.worktree("main"), ENV, "config", "show");
     expect(shown.exitCode).toBe(0);
     expect(shown.stdout).toStartWith("You don't have a global config in ");
-    expect(shown.stdout).toContain(`\n\nRepo: app\n  path: ${app.path}\n  bench_file: none\n  trusted: no\n`);
+    expect(shown.stdout).toContain(`\n\nRepo: app\n  path:           ${app.path}\n  bench_file:     none\n  trusted:        no\n`);
     expect(shown.stdout).toContain("  default_branch: main (from origin/HEAD)\n");
     const checked = await runIn(app.path, ENV, "config", "validate");
     expect(checked.stdout).toEndWith("\n  app: no .bench.toml (not trusted)\n");
@@ -619,22 +619,22 @@ describe("wt", () => {
     const { exitCode, stdout } = await runIn(app.path, ENV, "wt", "show", "other");
     expect(exitCode).toBe(0);
     expect(stdout).toBe(`other
-  repo: app (${app.path})
+  repo:           app (${app.path})
   default branch: main (from origin/HEAD)
-  path: ${app.worktree("other")}
-  exists: yes
-  branch: fix
-  ref: refs/heads/fix
-  head_oid: ${git(app.path, "rev-parse", "fix")}
-  status: clean
+  path:           ${app.worktree("other")}
+  exists:         yes
+  branch:         fix
+  ref:            refs/heads/fix
+  head_oid:       ${git(app.path, "rev-parse", "fix")}
+  status:         clean
   vs origin/main: even
-  vs main: even
-  main worktree: no
-  default: no
-  protected: no
-  detached: no
-  locked: yes (keep)
-  prunable: no
+  vs main:        even
+  main worktree:  no
+  default:        no
+  protected:      no
+  detached:       no
+  locked:         yes (keep)
+  prunable:       no
 `);
   });
 
@@ -716,7 +716,7 @@ describe("wt add", () => {
     const { exitCode, stdout } = await runIn(repo.worktree("main"), ENV, "wt", "add", "feature");
     expect(exitCode).toBe(0);
     expect(stdout).toBe(
-      `Created worktree 'feature' in ${repo.path.split("/").pop()}\n  path: ${repo.worktree("feature")}\n  branch: feature (new, from main)\n`,
+      `✔ Created worktree 'feature' in ${repo.path.split("/").pop()}\n  path:   ${repo.worktree("feature")}\n  branch: feature (new, from main)\n`,
     );
     expect(git(repo.worktree("feature"), "rev-parse", "--abbrev-ref", "HEAD")).toBe("feature");
     expect(git(repo.path, "rev-parse", "feature")).toBe(git(repo.path, "rev-parse", "main"));
@@ -747,14 +747,14 @@ describe("wt add", () => {
       exitCode: 0,
       stderr: "",
       stdout: `Plan: add worktree 'new' to app
-  path: ${path}
-  branch: new (new)
-  base: main (${git(repo.path, "rev-parse", "main")})
+  path:           ${path}
+  branch:         new (new)
+  base:           main (${git(repo.path, "rev-parse", "main")})
   commands:
     ["git", "-C", "${repo.path}", "worktree", "add", "--no-track", "-b", "new", "${path}", "main"]
   post_add hooks:
     setup: ["touch", "${path}/x", "${repo.worktree("main")}"] (from ${config}/config.toml, trusted, fail_closed true)
-  can proceed: yes
+  can proceed:    ✔ yes
 `,
     });
     const blocked = await runIn(repo.path, env, "wt", "add", "main", "--base", "nope", "--plan", "--json");
@@ -796,7 +796,7 @@ describe("wt add", () => {
       error: { code: "HOOK_FAILED", message: "The post_add hook 'setup' failed: it exited with code 4." },
     });
     const human = await runIn(repo.path, ENV, "wt", "add", "two", "--config-dir", config);
-    expect(human.stdout).toContain("    setup: failed, it exited with code 4\n      | out\n      | err\n");
+    expect(human.stdout).toContain("    ✖ setup: failed, it exited with code 4\n      | out\n      | err\n");
     expect(human.stderr).toStartWith("error: The post_add hook 'setup' failed");
   });
 
@@ -889,7 +889,7 @@ describe("wt remove", () => {
     const { exitCode, stdout } = await runIn(repo.path, ENV, "wt", "remove", "feature");
     expect(exitCode).toBe(0);
     expect(stdout).toBe(
-      `Removed worktree 'feature' from ${repo.path.split("/").pop()}\n  path: ${repo.worktree("feature")}\n  branch: feature (kept)\n`,
+      `✔ Removed worktree 'feature' from ${repo.path.split("/").pop()}\n  path:   ${repo.worktree("feature")}\n  branch: feature (kept)\n`,
     );
     expect(existsSync(repo.worktree("feature"))).toBe(false);
     expect(branches(repo)).toEqual(["feature", "main"]);
@@ -961,7 +961,7 @@ describe("wt remove", () => {
       });
     }
     const human = await runIn(repo.path, ENV, "wt", "remove", "feature", "--config-dir", config);
-    expect(human.stdout).toStartWith("Kept worktree 'feature'\n");
+    expect(human.stdout).toStartWith("✖ Kept worktree 'feature'\n");
     expect(snapshot(repo.path)).toEqual(before);
     expect((await remove(repo, "feature", "--config-dir", config, "--skip-hooks")).data).toMatchObject({ removed: true, hooks: [] });
   });
@@ -1072,15 +1072,15 @@ describe("wt remove", () => {
     const path = repo.worktree("feature");
     expect(exitCode).toBe(0);
     expect(stdout).toBe(`Plan: remove worktree 'feature' from app
-  path: ${path}
-  status: clean
-  branch: feature (delete, merged)
+  path:             ${path}
+  status:           clean
+  branch:           feature (delete, merged)
   commands:
     ["git", "-C", "${repo.path}", "worktree", "remove", "${path}"]
     ["git", "-C", "${repo.path}", "branch", "-d", "feature"]
   pre_remove hooks:
     guard: ["sh", "-c", "touch /should-not-run", "${path}"] (from ${config}/config.toml, trusted, fail_closed true)
-  can proceed: yes
+  can proceed:      ✔ yes
 `);
     expect(snapshot(repo.path)).toEqual(before);
     expect(existsSync(env.BENCH_STATE_DIR)).toBe(false);

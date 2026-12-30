@@ -1,6 +1,6 @@
 import pkg from "../package.json" with { type: "json" };
 import { leadingPositionals, parseArgs, splitPassthrough } from "./cli/args.ts";
-import { type Command, type CommandResult, readArguments } from "./cli/command.ts";
+import { type Command, type CommandInput, type CommandResult, readArguments } from "./cli/command.ts";
 import { COMMANDS } from "./cli/commands/index.ts";
 import {
   type CommandGroup,
@@ -12,6 +12,7 @@ import {
   rootHelp,
 } from "./cli/help.ts";
 import { type CliIo, type OutputContext, processIo, writeError, writeSuccess } from "./cli/output.ts";
+import { createStyle, shouldColor, type Style } from "./cli/style.ts";
 import type { Env } from "./core/env.ts";
 import { BenchError, EXIT_OK, toBenchError } from "./core/errors.ts";
 
@@ -24,14 +25,12 @@ export async function runCli(
 ): Promise<number> {
   // Read --json and the command path before parsing, so parse errors use the right format too.
   const route = findRoute(argv);
-  const context: OutputContext = {
-    io,
-    json: splitPassthrough(argv).own.includes("--json"),
-    command: route.path,
-  };
+  const json = splitPassthrough(argv).own.includes("--json");
+  const styleFor = (isTTY = false): Style => createStyle(shouldColor({ json, env, isTTY }));
+  const context: OutputContext = { io, json, command: route.path, stderrStyle: styleFor(io.stderrIsTTY) };
 
   try {
-    const { data, human, error, warnings = [] } = await dispatch(argv, route, env, cwd);
+    const { data, human, error, warnings = [] } = await dispatch(argv, route, { env, cwd, style: styleFor(io.stdoutIsTTY) });
     if (error === undefined) {
       writeSuccess(context, data, human, warnings);
       return EXIT_OK;
@@ -71,7 +70,11 @@ function findRoute(argv: readonly string[]): Route {
   return { path, group, commandName, unknown: undefined, command: COMMANDS.get(path) };
 }
 
-async function dispatch(argv: readonly string[], route: Route, env: Env, cwd: string): Promise<CommandResult> {
+async function dispatch(
+  argv: readonly string[],
+  route: Route,
+  surroundings: Pick<CommandInput, "env" | "cwd" | "style">,
+): Promise<CommandResult> {
   const { group, commandName, command, path } = route;
   if (route.unknown !== undefined) {
     throw new BenchError("UNKNOWN_COMMAND", `Unknown command '${route.unknown}'.`, {
@@ -84,7 +87,7 @@ async function dispatch(argv: readonly string[], route: Route, env: Env, cwd: st
 
   if (flags.version) return { data: { version: pkg.version }, human: `bench ${pkg.version}` };
   if (flags.help || (group === undefined && passthrough.length === 0)) {
-    const help = helpFor(route);
+    const help = helpFor(route, surroundings.style);
     return { data: { help }, human: help };
   }
 
@@ -102,13 +105,13 @@ async function dispatch(argv: readonly string[], route: Route, env: Env, cwd: st
     throw new BenchError("NOT_IMPLEMENTED", `'bench ${path}' isn't available yet.`);
   }
   const args = readArguments(path, command.args, positionals.slice(2), passthrough);
-  return command.run({ flags, args, env, cwd });
+  return command.run({ flags, args, ...surroundings });
 }
 
-function helpFor({ group, commandName, command }: Route): string {
-  if (group === undefined) return rootHelp();
-  if (commandName === undefined || command === undefined) return groupHelp(group);
-  return commandHelp(group, commandName, command);
+function helpFor({ group, commandName, command }: Route, style: Style): string {
+  if (group === undefined) return rootHelp(style);
+  if (commandName === undefined || command === undefined) return groupHelp(style, group);
+  return commandHelp(style, group, commandName, command);
 }
 
 function helpCommand(group: CommandGroup | undefined): string {

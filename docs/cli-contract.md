@@ -22,6 +22,22 @@ Scripts can rely on everything here.
 | Success with `--json` | JSON envelope | |
 | Error with `--json` | JSON envelope | |
 
+The layout, spacing, and symbols of text can change. Scripts should read `--json`.
+
+### Color
+
+stdout and stderr decide separately. The first rule that applies wins:
+
+1. `--json` never has color, on either stream.
+2. `NO_COLOR` with any value except an empty one turns color off.
+3. `TERM=dumb` turns color off.
+4. `FORCE_COLOR` with any value except an empty one or `0` turns color on, also in a pipe.
+5. Otherwise a stream has color when it is a terminal.
+
+Color never carries meaning on its own: the text says the same without it. bench uses the terminal's own 16 colors and never sets a background.
+
+bench removes escape codes from hook output when it prints it as text. In `--json`, `stdout` and `stderr` of a hook hold exactly what the hook wrote, with control characters escaped as JSON requires.
+
 ## JSON envelope
 
 `--json` prints one JSON object on one line.
