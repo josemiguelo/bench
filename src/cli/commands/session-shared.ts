@@ -18,7 +18,7 @@ export const MUX_FLAGS = {
 /** Flags for every command that opens a space. */
 export const LAYOUT_FLAGS = {
   layout: { type: "value", valueName: "name", summary: "Use this layout from your global config" },
-  agent: { type: "value", valueName: "program", summary: "Run this agent where the layout says <agent>" },
+  agent: { type: "value", valueName: "name", summary: "Agent to run in the layout's role = 'agent' tab" },
   background: { type: "boolean", summary: "Open the space without showing it" },
 } as const satisfies DocumentedFlags;
 
@@ -109,12 +109,12 @@ export function viewPlanFields(style: Style, { mux, view, action, error }: ViewP
     ["space cwd", cwd],
     ["show it", select ? "yes" : style.dim("no, stays in the background")],
     ["layout", withOrigin(style, layout.name ?? (layout.source === null ? style.dim("none, one plain shell") : "the repo's own"), layout.source ?? undefined)],
-    ["tabs", layout.tabs.map((tab) => formatViewTab(style, tab))],
+    ["tabs", layout.tabs.map((tab) => formatViewTab(style, tab, layout.agent))],
   ];
 }
 
-function formatViewTab(style: Style, { name, argv, role, focus }: ViewTab): string {
-  const runs = role !== null ? `role ${style.accent(role)}` : argv === null ? style.dim("shell") : formatArgv(style, argv);
+function formatViewTab(style: Style, { name, argv, role, focus }: ViewTab, agent: string | null): string {
+  const runs = role !== null ? `role ${style.accent(role)}${agent === null ? "" : ` (${style.bold(agent)})`}` : argv === null ? style.dim("shell") : formatArgv(style, argv);
   return `${style.bold(name)}: ${runs}${focus ? ` ${style.badge("focus")}` : ""}`;
 }
 

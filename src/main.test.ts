@@ -279,11 +279,10 @@ Homes:
 
 Layouts:
   dev
-    default_agent: none
     tabs:
       edit: command ["vi", "."] (focus)
       logs: shell "tail -f *.log"
-    source:        ${VALID}/config.toml
+    source: ${VALID}/config.toml
 
 Repos:
   fork
@@ -1351,7 +1350,7 @@ describe("sessions", () => {
       "config.toml": `default_layout = "dev"
 default_agent = "claude"
 [layouts.dev]
-tabs = [{ name = "agent", command = ["<agent>"] }, { name = "logs", shell = "tail *.log", focus = true }]
+tabs = [{ name = "agent", command = ["claude"] }, { name = "logs", shell = "tail *.log", focus = true }]
 [layouts.plain]
 tabs = [{ name = "only" }]
 [repos.app]
@@ -1461,7 +1460,7 @@ ${extra}`,
       const { exitCode, stdout } = await runIn(repo.path, env, ...argv);
       expect(exitCode).toBe(0);
       expect(stdout).toContain(`  tabs:
-    helper: role agent focus
+    helper: role agent (claude) focus
     agent: shell
   can proceed: ✖ no
   blockers:
@@ -1475,13 +1474,39 @@ ${extra}`,
           blockers: [blocker],
           view: {
             action: "create",
-            layout: { name: "ai" },
+            layout: { name: "ai", agent: "claude" },
             tabs: [{ name: "helper", argv: null, role: "agent", focus: true }, { name: "agent", argv: null, role: null, focus: false }],
           },
         },
       });
       fake.fail({ ls: { stderr: "no window" } });
       expect((await call(repo.path, ...argv)).data.blockers).toMatchObject([blocker, { code: "MUX_ERROR" }]);
+      expect(fake.changes).toEqual([]);
+    });
+
+    test("runs the agent from --agent, or else default_agent", async () => {
+      const { repo, fake, env, call, feature } = setUp(ROLE);
+      const open = (...argv: string[]) => call(repo.path, "session", "open", ...argv, "--plan");
+      expect((await open("feature", "--layout", "ai", "--agent", "codex")).data.view.layout.agent).toBe("codex");
+      const human = await runIn(repo.path, env, "session", "open", "feature", "--layout", "ai", "--agent", "codex", "--plan");
+      expect(human.stdout).toContain("    helper: role agent (codex) focus\n");
+      expect((await open("feature")).data.view.layout).toMatchObject({ name: "dev", agent: null });
+
+      const noDefault = { ...env, BENCH_CONFIG_DIR: writeConfig(`no-default-${count}`, { "config.toml": ROLE }) };
+      const unset = await runIn(repo.path, noDefault, "session", "open", "feature", "--layout", "ai", "--plan");
+      expect(unset.stdout).toContain("    helper: role agent focus\n");
+
+      for (const target of [["feature"], ["--cwd", feature], ["feature", "--layout", "plain"]]) {
+        for (const plan of [[], ["--plan"]]) {
+          expect(await call(repo.path, "session", "open", ...target, "--agent", "codex", ...plan)).toMatchObject({
+            exitCode: 2,
+            error: { code: "USAGE_ERROR", message: "'--agent' requires a layout tab with role = 'agent'." },
+          });
+        }
+      }
+      for (const agent of ["/usr/bin/claude", "claude --resume"]) {
+        expect(await open("feature", "--layout", "ai", "--agent", agent)).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR", message: `'${agent}' isn't a valid agent name.` } });
+      }
       expect(fake.changes).toEqual([]);
     });
 
@@ -1507,9 +1532,9 @@ ${extra}`,
   test("open --cwd works on any directory", async () => {
     const { fake, call } = setUp();
     const folder = writeFiles(join(scratch, `folder-${count}`), { "a/file": "" });
-    const opened = await call(folder, "session", "open", "--cwd", "./a", "--agent", "codex", "--background");
+    const opened = await call(folder, "session", "open", "--cwd", "./a", "--background");
     expect(Object.keys(opened.data)).toEqual(["kind", "view"]);
-    expect(opened).toMatchObject({ ok: true, data: { kind: "cwd", view: { action: "created", name: "a", cwd: join(folder, "a"), layout: { agent: "codex" } } } });
+    expect(opened).toMatchObject({ ok: true, data: { kind: "cwd", view: { action: "created", name: "a", cwd: join(folder, "a"), layout: { name: "dev", agent: null } } } });
     expect(commands(fake)).toEqual(["space.new", "tab.new"]);
     const conflict = await call(folder, "session", "open", "--cwd", ".", "--name", "a");
     expect(conflict).toMatchObject({ exitCode: 1, error: { code: "VIEW_CONFLICT" } });

@@ -64,11 +64,11 @@ The first match wins:
 - bench reads the repo's config from its root, not from the worktree. A branch can't bring its own layout.
 - `--cwd` uses the config of the repo the directory is in, if there is one.
 
-**Agents.** `<agent>` in a tab's `command` or `shell` stands for the agent: `--agent`, then the layout's `default_agent`, then the global one. If a tab uses it and none is set, bench stops. `--agent` takes one program, without arguments.
-
 **Commands.** `command` runs without a shell. `shell` runs with `zsh -c`, so it needs zsh. A tab with neither, and without a `role`, is a plain shell.
 
 **Roles.** `role = "agent"` marks the tab for the agent. bench can't launch it yet, and never opens a plain shell instead: `open` stops with `NOT_IMPLEMENTED` before it asks the multiplexer anything. `--plan` still shows the layout, with that error as a blocker.
+
+**Agents.** The agent for that tab is `--agent`, then `default_agent` in your global config. `--agent` takes a name, such as `claude`, not a path or arguments. Without a tab with this role, `--agent` is a `USAGE_ERROR`.
 
 **Trust.** A layout written in a repo's `.bench.toml` can run commands or have a tab with a `role` only if the repo is in your [`trusted_roots`](config.md#trust). Otherwise bench stops with `UNTRUSTED_LAYOUT`. Layouts in your global config always work, also when a repo picks one by name.
 

@@ -12,8 +12,8 @@ const config: LayoutRequest["config"] = {
   layouts: [
     named("global", tab("g")),
     named("flag", tab("f", { command: ["vi"] })),
-    { ...named("agent", tab("a", { command: ["<agent>", "--in=<agent>"] }), tab("s", { shell: "<agent> | tee log" })), default_agent: "codex" },
-    named("bare-agent", tab("a", { command: ["<agent>"] })),
+    named("ai", tab("a", { role: "agent" }), tab("s")),
+    named("literal", tab("agent", { command: ["<agent>", "--in=<agent>"] }), tab("s", { shell: "<agent> | tee log" })),
   ],
 };
 const repo = (layout: NonNullable<LayoutRequest["repo"]>["layout"], trusted = false, source = BENCH) => ({
@@ -78,25 +78,45 @@ describe("trust", () => {
 });
 
 describe("tabs", () => {
-  test("fills in the agent: flag, then layout, then global default", () => {
-    const argvs = (request: Partial<LayoutRequest>) =>
-      resolveLayout({ config: { ...config, default_agent: "claude" }, repo: null, ...request }).tabs.map(({ argv }) => argv);
-    expect(argvs({ layout: "agent" })).toEqual([["codex", "--in=codex"], ["zsh", "-c", "codex | tee log"]]);
-    expect(argvs({ layout: "agent", agent: "./my-agent" })[0]).toEqual(["./my-agent", "--in=./my-agent"]);
-    expect(argvs({ layout: "bare-agent" })).toEqual([["claude"]]);
+  test("leaves <agent> as it is", () => {
+    const { tabs } = resolveLayout({ config: { ...config, default_agent: "claude" }, repo: null, layout: "literal" });
+    expect(tabs.map(({ argv }) => argv)).toEqual([["<agent>", "--in=<agent>"], ["zsh", "-c", "<agent> | tee log"]]);
   });
 
   test("keeps a role, without anything to run", () => {
     const own = { tabs: [tab("ai", { role: "agent", focus: true })] };
     expect(resolveLayout({ config, repo: repo(own, true) }).tabs).toEqual([{ name: "ai", argv: null, role: "agent", focus: true }]);
   });
+});
 
-  test("a missing agent is an error only where it is used", () => {
-    expect(caught({ config, repo: null, layout: "bare-agent" })).toMatchObject({ code: "CONFIG_ERROR", message: expect.stringContaining("<agent>") });
-    expect(resolveLayout({ config, repo: null, layout: "flag" }).agent).toBeNull();
+describe("agent", () => {
+  const withDefault = { ...config, default_agent: "claude" };
+
+  test("is the flag, then the global default, for a layout with the role", () => {
+    const agent = (request: Partial<LayoutRequest>) => resolveLayout({ config: withDefault, repo: null, layout: "ai", ...request }).agent;
+    expect(agent({})).toBe("claude");
+    expect(agent({ agent: "codex" })).toBe("codex");
+    expect(agent({ config })).toBeNull();
+    expect(agent({ layout: undefined, repo: repo({ tabs: [tab("x", { role: "agent" })] }, true) })).toBe("claude");
   });
 
-  test.each(["claude --resume", "a;b", "$(x)", "-x", ""])("rejects %j as an agent", (agent) => {
-    expect(caught({ config, repo: null, layout: "agent", agent })).toMatchObject({ code: "USAGE_ERROR" });
+  test("is null without the role, whatever the default is", () => {
+    for (const layout of ["global", "flag", "literal"]) expect(resolveLayout({ config: withDefault, repo: null, layout }).agent).toBeNull();
+    expect(resolveLayout({ config: { layouts: [], default_agent: "claude" }, repo: null }).agent).toBeNull();
+  });
+
+  test("can't be set for a layout without the role", () => {
+    const refused = {
+      code: "USAGE_ERROR",
+      message: "'--agent' requires a layout tab with role = 'agent'.",
+      hint: "Choose a layout with a role = 'agent' tab, or leave out '--agent'.",
+    };
+    // A tab's name or command doesn't make it the agent's.
+    expect(caught({ config, repo: null, layout: "literal", agent: "codex" })).toMatchObject(refused);
+    expect(caught({ config: { layouts: [] }, repo: null, agent: "codex" })).toMatchObject(refused);
+  });
+
+  test.each(["/usr/bin/claude", "./claude", "claude --resume", "a;b", "$(x)", "-x", ""])("can't be %j", (agent) => {
+    expect(caught({ config, repo: null, layout: "ai", agent })).toMatchObject({ code: "USAGE_ERROR", message: `'${agent}' isn't a valid agent name.` });
   });
 });

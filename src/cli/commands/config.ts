@@ -188,7 +188,6 @@ function homeFields(style: Style, home: LoadedHome): Field[] {
 
 function layoutFields(style: Style, layout: Layout): Field[] {
   return [
-    ["default_agent", orNone(style, layout.default_agent)],
     ["tabs", layout.tabs.map((tab) => formatTab(style, tab))],
   ];
 }

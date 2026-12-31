@@ -1,13 +1,8 @@
 import type { GlobalConfig } from "../config/load.ts";
 import type { Layout, TabConfig, TabRole } from "../config/schema.ts";
 import { BenchError } from "../core/errors.ts";
+import { isSafeId } from "../core/names.ts";
 import type { ResolvedRepo } from "../repos/resolve.ts";
-
-/** Stands for the agent in a tab's command or shell line. */
-const AGENT = "<agent>";
-
-/** A program name or path. No spaces or shell characters, since it also goes into shell lines. */
-const AGENT_PROGRAM = /^[a-zA-Z0-9_.\/][a-zA-Z0-9_.\/+@-]*$/;
 
 export interface ViewTab {
   name: string;
@@ -23,6 +18,7 @@ export interface ViewLayout {
   name: string | null;
   /** The file that declares it. Null for the fallback. */
   source: string | null;
+  /** For the tab with the agent role. Null without such a tab, and when nothing names an agent. */
   agent: string | null;
   tabs: ViewTab[];
 }
@@ -37,11 +33,11 @@ export interface LayoutRequest {
   agent?: string;
 }
 
-/** Picks the layout and fills in the agent. Throws rather than running anything you don't trust. */
+/** Picks the layout and its agent. Throws rather than running anything you don't trust. */
 export function resolveLayout({ config, repo, layout: requested, agent: requestedAgent }: LayoutRequest): ViewLayout {
-  if (requestedAgent !== undefined && !AGENT_PROGRAM.test(requestedAgent)) {
-    throw new BenchError("USAGE_ERROR", `'${requestedAgent}' isn't a program name or path.`, {
-      hint: "Pass only the program to '--agent'. Its arguments belong in a layout.",
+  if (requestedAgent !== undefined && !isSafeId(requestedAgent)) {
+    throw new BenchError("USAGE_ERROR", `'${requestedAgent}' isn't a valid agent name.`, {
+      hint: "Pass only a name, such as 'claude', without a path or arguments. Names start with a letter or digit and use only letters, digits, '.', '_', and '-'.",
     });
   }
   const { layout, name, source } = chooseLayout(config, repo, requested);
@@ -50,8 +46,14 @@ export function resolveLayout({ config, repo, layout: requested, agent: requeste
       hint: "Read the layout. Then add the repo to trusted_roots in your global config, or pass '--layout <name>'.",
     });
   }
-  const agent = requestedAgent ?? layout.default_agent ?? config.default_agent ?? null;
-  return { name, source, agent, tabs: layout.tabs.map((tab) => resolveTab(tab, agent)) };
+  const hasAgentRole = layout.tabs.some(({ role }) => role === "agent");
+  if (requestedAgent !== undefined && !hasAgentRole) {
+    throw new BenchError("USAGE_ERROR", "'--agent' requires a layout tab with role = 'agent'.", {
+      hint: "Choose a layout with a role = 'agent' tab, or leave out '--agent'.",
+    });
+  }
+  const agent = hasAgentRole ? (requestedAgent ?? config.default_agent ?? null) : null;
+  return { name, source, agent, tabs: layout.tabs.map(resolveTab) };
 }
 
 function chooseLayout(
@@ -80,15 +82,8 @@ function runsSomething({ command, shell, role }: TabConfig): boolean {
   return command !== undefined || shell !== undefined || role !== undefined;
 }
 
-function resolveTab({ name, command, shell, role, focus }: TabConfig, agent: string | null): ViewTab {
-  const fill = (text: string): string => {
-    if (!text.includes(AGENT)) return text;
-    if (agent !== null) return text.replaceAll(AGENT, () => agent);
-    throw new BenchError("CONFIG_ERROR", `The tab '${name}' uses ${AGENT}, but no agent is set.`, {
-      hint: "Pass '--agent <program>', or set default_agent in the layout or your global config.",
-    });
-  };
-  const argv = command !== undefined ? command.map(fill) : shell !== undefined ? shellArgv(fill(shell)) : null;
+function resolveTab({ name, command, shell, role, focus }: TabConfig): ViewTab {
+  const argv = command ?? (shell === undefined ? null : shellArgv(shell));
   return { name, argv, role: role ?? null, focus };
 }
 

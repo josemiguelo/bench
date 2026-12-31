@@ -115,7 +115,7 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 
 `mux` is the name of the multiplexer. It is in every `view` and `tab` object, or next to `action` or `closed`.
 
-- **An opened space** has `mux`, `action` (`created` or `reused`), `id`, `name`, `cwd`, `selected`, `tabs[]` (`id`, `name`), and `layout` (`name`, `source`, `agent`, each can be null). A reused space can have other tabs than the layout.
+- **An opened space** has `mux`, `action` (`created` or `reused`), `id`, `name`, `cwd`, `selected`, `tabs[]` (`id`, `name`), and `layout` (`name`, `source`, `agent`, each can be null). `agent` is null unless a tab has `role = "agent"`. A reused space can have other tabs than the layout.
 - **A planned space** has `mux`, `action` (`create`, `reuse`, or `unknown`), `id` or null, `name`, `cwd`, `select`, `layout`, `tabs[]` (`name`, `argv`, `role`: `agent` or null, `focus`), and `error` when the action is `unknown`. A tab's `argv` is null for a plain shell, and when it has a `role`.
 
 ### Plans

@@ -77,7 +77,6 @@ target_branch = "main"
 protected_refs = ["release"]
 
 [layouts.dev]
-default_agent = "beta"
 tabs = [
   { name = "edit", command = ["vi", "."], focus = true },
   { name = "logs", shell = "tail -f *.log" },
@@ -118,7 +117,6 @@ hooks.post_add = [{ argv = ["true"] }]
         {
           name: "dev",
           source: main,
-          default_agent: "beta",
           tabs: [
             { name: "edit", command: ["vi", "."], focus: true },
             { name: "logs", shell: "tail -f *.log", focus: false },
@@ -168,6 +166,7 @@ hooks.post_add = [{ argv = ["true"] }]
     ["[layouts.dev]", "layouts.dev.tabs: is required"],
     ["[layouts.dev]\ntabs = []", "layouts.dev.tabs: needs at least one tab"],
     ["[layouts.dev]\ntabs = [{}]", "layouts.dev.tabs[0].name: is required"],
+    [`${LAYOUT}default_agent = "a"`, "layouts.dev.default_agent: isn't a field"],
     [`${LAYOUT}bogus = 1`, "layouts.dev.bogus: isn't a field"],
     ['[layouts.dev]\ntabs = [{ name = "a", cmd = "x" }]', "layouts.dev.tabs[0].cmd: isn't a field"],
     ['[layouts.dev]\ntabs = [{ name = "a", shell = "x", command = ["x"] }]', "layouts.dev.tabs[0]: sets both command and shell"],
@@ -354,7 +353,6 @@ review_command = ["review"]
 depends_on = ["lib"]
 
 [layout]
-default_agent = "alpha"
 tabs = [{ name = "edit" }]
 
 [[hooks.post_add]]
@@ -383,7 +381,7 @@ review_prefix = "APP"
       worktree_dir: "trees",
       review_command: ["review"],
       depends_on: ["lib"],
-      layout: { default_agent: "alpha", tabs: [{ name: "edit", focus: false }] },
+      layout: { tabs: [{ name: "edit", focus: false }] },
       hooks: {
         post_add: [{ name: "install", argv: ["bun", "install"], timeout_ms: 5000, fail_closed: false }],
         pre_merge: [{ argv: ["bun", "test"], fail_closed: true }],
@@ -405,6 +403,7 @@ review_prefix = "APP"
     ["worktree_dir = '../x'", "worktree_dir: can't contain '..'"],
     ["layout = 1", "layout: must be a layout name or a layout table"],
     ["layout = { tabs = [] }", "layout.tabs: needs at least one tab"],
+    ["layout = { default_agent = 'a', tabs = [{ name = 'a' }] }", "layout.default_agent: isn't a field"],
     ["layout = { name = 'x', tabs = [{ name = 'a' }] }", "layout.name: isn't a field"],
     ["default_layout = 'x'", "default_layout: isn't a field"],
     ["trusted_roots = ['/']", "trusted_roots: isn't a field"],

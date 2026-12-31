@@ -66,7 +66,7 @@ protected_refs = ["main"]
 | --- | --- | --- | --- |
 | `worktree_dir` | string | `all_worktrees` | Where a repo keeps its worktrees, relative to the repo |
 | `default_layout` | string | none | Name of a layout in `[layouts]` |
-| `default_agent` | string | none | Agent to use when nothing else sets one |
+| `default_agent` | string | none | Agent for the layout tab with `role = "agent"`, unless `--agent` names another |
 | `mux` | string | none | Terminal multiplexer for [sessions](sessions.md#choose-a-multiplexer), such as `herdr`. `--mux` and `BENCH_MUX` win over it |
 | `review_command` | command | none | Command that starts a review |
 | `trusted_roots` | list of paths | `[]` | See [Trust](#trust) |
@@ -282,11 +282,10 @@ An extension replaces a member with the same name, except its `protected_refs`: 
 
 ## Layouts
 
-A layout says which tabs a space in your terminal multiplexer gets. [sessions.md](sessions.md) explains how bench picks and opens one. `<agent>` in a `command` or `shell` stands for the agent.
+A layout says which tabs a space in your terminal multiplexer gets. [sessions.md](sessions.md) explains how bench picks and opens one.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `default_agent` | string | none | Agent for this layout |
 | `tabs` | list of tables | required | At least one tab, in order |
 
 Each tab:

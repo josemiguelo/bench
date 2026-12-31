@@ -27,7 +27,6 @@ export interface TabConfig {
 }
 
 export interface Layout {
-  default_agent?: string;
   tabs: TabConfig[];
 }
 
@@ -225,7 +224,6 @@ function parseHook(reader: TableReader): HookConfig[] {
 
 function parseLayout(reader: TableReader): Layout {
   reader.require("tabs");
-  const default_agent = reader.id("default_agent");
   const tabReaders = reader.tables("tabs");
   if (tabReaders?.length === 0) reader.report("tabs", "needs at least one tab");
 
@@ -262,7 +260,7 @@ function parseLayout(reader: TableReader): Layout {
     if (name !== undefined) tabs.push(defined({ name, command, shell, role, focus }));
   }
   reader.rejectUnknown();
-  return defined({ default_agent, tabs });
+  return { tabs };
 }
 
 function parseHome(reader: TableReader, context: FileContext): HomeConfig | undefined {
