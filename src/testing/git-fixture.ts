@@ -14,6 +14,7 @@ export const GIT_ENV = {
   GIT_COMMITTER_EMAIL: "test@example.com",
   // Tests must never reach the Herdr window of whoever runs them.
   BENCH_HERDR_APP: "/nonexistent/herdr-app",
+  HERDR_CORE_BIN: "/nonexistent/hc",
 } satisfies Env;
 
 /** What bench supports by itself, for reading a config. */
@@ -47,6 +48,8 @@ export class RepoFixture {
     this.path = path;
     mkdirSync(path, { recursive: true });
     git(path, "init", "--quiet", "--bare", `--initial-branch=${branch}`);
+    // Git would start it in the background, and its lock files come and go while a test compares the disk.
+    git(path, "config", "maintenance.auto", "false");
     const tree = git(path, "hash-object", "-t", "tree", "-w", "/dev/null");
     git(path, "update-ref", `refs/heads/${branch}`, git(path, "commit-tree", tree, "-m", "root"));
     git(path, "worktree", "add", "--quiet", this.worktree(branch), branch);

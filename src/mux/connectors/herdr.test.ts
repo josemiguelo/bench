@@ -106,3 +106,28 @@ describe("errors", () => {
     });
   });
 });
+
+describe("inspectSpace", () => {
+  const terminal = (id: string) => ({ terminal: id });
+  test("says where each tab is, and what runs there", async () => {
+    fake.spaces = [
+      { id: "a", name: "app", tabs: [
+        { id: "u", name: "edit", active: false, terminals: [terminal("t1"), terminal("t2")] },
+        { id: "v", name: null, active: true, terminals: [terminal("t3")] },
+        { id: "w", name: "gone", terminals: [terminal("t9")] },
+        { id: "x", name: "none", terminals: [] },
+      ] },
+    ];
+    fake.terminals = { t1: { cwd: "/start", foreground: { cwd: "/now", argv: ["vi", "a b"] } }, t3: { cwd: "/start", foreground: null } };
+    expect(await herdr.inspectSpace!("a")).toEqual([
+      { id: "u", name: "edit", active: false, terminals: 2, terminalId: "t1", cwd: "/now", foregroundArgv: ["vi", "a b"], problem: null },
+      { id: "v", name: null, active: true, terminals: 1, terminalId: "t3", cwd: "/start", foregroundArgv: null, problem: null },
+      { id: "w", name: "gone", active: false, terminals: 1, terminalId: "t9", cwd: null, foregroundArgv: null, problem: expect.stringContaining("no terminal t9") },
+      { id: "x", name: "none", active: false, terminals: 0, terminalId: null, cwd: null, foregroundArgv: null, problem: expect.stringContaining("no terminal") },
+    ]);
+    expect(fake.changes).toEqual([]);
+    await expect(herdr.inspectSpace!("nope")).rejects.toMatchObject({ code: "MUX_NOT_FOUND" });
+    const without = createHerdrConnector({ env: { ...GIT_ENV, ...fake.env, HERDR_CORE_BIN: "/nonexistent/hc" }, cwd: scratch });
+    await expect(without.inspectSpace!("a")).rejects.toMatchObject({ code: "MUX_ERROR", hint: expect.stringContaining("HERDR_CORE_BIN") });
+  });
+});

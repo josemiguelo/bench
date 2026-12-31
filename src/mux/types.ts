@@ -30,6 +30,23 @@ export interface MuxSpace {
   tabs: MuxTab[];
 }
 
+/** What is in a tab right now. */
+export interface InspectedTab {
+  id: string;
+  name: string | null;
+  /** The one its space shows. */
+  active: boolean;
+  /** How many terminals it has. The rest is about the first one. */
+  terminals: number;
+  /** Where the program in the foreground is, or else where the terminal started. */
+  cwd: string | null;
+  /** The program in the foreground, with its arguments. */
+  foregroundArgv: string[] | null;
+  terminalId: string | null;
+  /** Why the directory and program are unknown, as a sentence. Null when they aren't. */
+  problem: string | null;
+}
+
 export interface CreateTabInput {
   /** Id of the space. */
   space: string;
@@ -69,6 +86,8 @@ export interface MuxConnector {
    * Null when bench runs somewhere else. Only reads.
    */
   findCurrentSpace?(env: Env): Promise<MuxLocation | null>;
+  /** The tabs of a space in their order, with what runs in them. Only reads. Leave it out when the multiplexer can't tell. */
+  inspectSpace?(space: string): Promise<InspectedTab[]>;
   createSpace(input: CreateSpaceInput): Promise<{ id: string; tab: CreatedTab }>;
   createTab(input: CreateTabInput): Promise<CreatedTab>;
   selectSpace(space: string): Promise<void>;

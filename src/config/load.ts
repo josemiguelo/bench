@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { BenchError, type ConfigIssue } from "../core/errors.ts";
-import { describeReadError, readOptionalFile } from "../core/files.ts";
+import { canonicalPath, describeReadError, readOptionalFile } from "../core/files.ts";
 import { extendMembers, mergeLayers, type Origins, type ProtectedRefs, unionProtectedRefs } from "./layers.ts";
 import { fieldPath, type Table, TableReader } from "./reader.ts";
 import {
@@ -10,11 +10,13 @@ import {
   type HomePointer,
   type MemberConfig,
   type HomeConfig,
+  type Layout,
   type MergeStrategy,
   type NamedAgent,
   type NamedLayout,
   parseBenchFile,
   parseGlobalFile,
+  parseLayoutTable,
   type RepoSettings,
 } from "./schema.ts";
 
@@ -209,6 +211,35 @@ export function checkHomeAgents(known: readonly string[], home: HomeConfig | und
 export function readBenchFile(text: string, context: FileContext): Checked<BenchFile> {
   const issues: ConfigIssue[] = [];
   return { value: parseToml(text, context, parseBenchFile, issues) ?? {}, issues };
+}
+
+/** A layout from a file of its own. */
+export interface FileLayout extends Layout {
+  /** Canonical path of the file. */
+  source: string;
+}
+
+/** Parses the text of a layout file. */
+export function parseLayoutFile(text: string, source: string): Checked<Layout | undefined> {
+  const issues: ConfigIssue[] = [];
+  return { value: parseToml(text, { source, home: undefined }, parseLayoutTable, issues), issues };
+}
+
+/** Reads a layout file. Throws CONFIG_ERROR unless it exists and is valid. */
+export function readLayoutFile(path: string): FileLayout {
+  const source = canonicalPath(path);
+  const failed = (issues: ConfigIssue[]) =>
+    new BenchError("CONFIG_ERROR", "bench can't use the layout file.", { hint: "'--layout-file' needs a TOML file with a [layout] table, and nothing else in it.", details: { issues } });
+  let text: string | undefined;
+  try {
+    text = readOptionalFile(source);
+  } catch (error) {
+    throw failed([{ file: source, message: describeReadError(error) }]);
+  }
+  if (text === undefined) throw failed([{ file: source, message: "doesn't exist" }]);
+  const { value, issues } = parseLayoutFile(text, source);
+  if (value === undefined || issues.length > 0) throw failed(issues);
+  return { ...value, source };
 }
 
 /** One CONFIG_ERROR for all issues, without repeats, with each file's issues together. */

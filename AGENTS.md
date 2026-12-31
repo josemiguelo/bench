@@ -51,6 +51,7 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/mux/registry.ts` | The built-in connectors, and choosing one |
 | `src/mux/connectors/` | One file for each multiplexer |
 | `src/mux/layout.ts` | Picking a layout, its trust, and the commands of its tabs |
+| `src/mux/save-layout.ts` | Turning the tabs of an open space into a layout file |
 | `src/mux/spaces.ts` | The safety rules for opening and closing spaces and tabs |
 | `src/sessions/types.ts` | The session record, as saved and as shown |
 | `src/sessions/store.ts` | Session ids, and reading and writing their files. Handoffs and policies, too |
@@ -112,6 +113,8 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - Guards fail closed. Never skip a hook silently, and never run one from an untrusted `.bench.toml`.
 - `src/mux/` never imports from `src/cli/`. Everything a multiplexer needs, such as its programs, variables, and hints, stays in its file in `src/mux/connectors/`. Only `src/mux/registry.ts` imports those files. A test checks both.
 - bench calls the directory of a space or tab `cwd`, as in `--cwd`. A connector translates to and from its multiplexer's own word.
+- The `cwd` of a space is always the worktree or directory it was opened for, whatever its tabs do. bench finds spaces by it.
+- bench reads a layout file only when `--layout-file` names it, and then trusts it. It never looks for one.
 - Connectors do single steps. What is safe to reuse or close is decided in `src/mux/spaces.ts`, for all of them.
 - `src/agents/` imports only from `src/core/` and `src/config/`. The flags and hook fields of an agent stay in its file in `src/agents/connectors/`, which only `src/agents/registry.ts` imports. A test checks both.
 - Never resume an agent's latest conversation, only the exact id a session saved. All sessions of a home share a directory. `recordRun` is the only code that takes an id from an agent, and it never replaces one.

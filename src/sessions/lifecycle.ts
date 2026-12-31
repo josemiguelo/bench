@@ -7,7 +7,7 @@ import { withSessionLock } from "../core/lock.ts";
 import { describeGitFailure, type Git } from "../git/exec.ts";
 import { atRoot, type RepoLocation } from "../git/repo.ts";
 import { gitIn, inspectWorktree, listRegistered } from "../git/worktrees.ts";
-import { hasAgentTab, resolveLayout, type SpaceLayout } from "../mux/layout.ts";
+import { checkTabDirs, hasAgentTab, type LayoutRequest, resolveLayout, type SpaceLayout } from "../mux/layout.ts";
 import { checkOwned, createFullSpace, findOwnedSpace, type OpenedSpace, type ManagedSpace, type OwnedSpace, planOwnedSpace } from "../mux/spaces.ts";
 import type { MuxConnector, MuxSpace } from "../mux/types.ts";
 import { type ResolvedRepo, resolveRepo } from "../repos/resolve.ts";
@@ -31,8 +31,8 @@ export interface SessionRequest {
   topic: string;
   /** From `--name`. */
   name?: string;
-  /** From `--layout`. */
-  layout?: string;
+  /** From `--layout` or `--layout-file`. */
+  layout?: LayoutRequest["layout"];
   /** From `--agent`. */
   agent?: string;
 }
@@ -107,13 +107,14 @@ export async function planSessionSpace(mux: MuxConnector | null, plan: SessionPl
   return check;
 }
 
-async function findSessionSpace(mux: MuxConnector, { existing, name, requested_name, session }: SessionPlan): Promise<MuxSpace | undefined> {
+async function findSessionSpace(mux: MuxConnector, { existing, name, requested_name, session, layout }: SessionPlan): Promise<MuxSpace | undefined> {
   const space = await planOwnedSpace(mux, existing && ownedSpace(existing), name);
   if (space !== undefined && requested_name !== undefined && requested_name !== space.name) {
     throw new BenchError("MUX_CONFLICT", `The space of '${session.id}' is already open as '${space.name}', so it can't be called '${requested_name}'.`, {
       hint: `Leave out '--name', or run 'bench session close --in ${session.id}' first.`,
     });
   }
+  if (space === undefined) checkTabDirs(layout?.tabs ?? []);
   return space;
 }
 
@@ -177,16 +178,15 @@ export async function openSession(
     let launched: LaunchedAgent | null = null;
     const opening = createFullSpace(mux, { name, cwd, tabs, select }, {
       closeCommand: () => `bench session close --in ${record.id}`,
-      onTab: (id, tab, index) => {
-        const binding = index > 0 ? record.space! : { mux: mux.name, space_id: id, space_name: name, agent_tab_id: null };
-        if (agent !== null && launch !== null && tabs[index]!.role === "agent") {
-          const runs = { ...record.agent.runs, [agent.name]: launch.run };
-          record = saveNewSpace(stateDir, record, { space: { ...binding, agent_tab_id: tab }, agent: { active: agent.name, runs } });
-          const { run_id, conversation_id } = launch.run;
-          launched = { name: agent.name, mode: agent.mode, run_id, conversation_id };
-        } else if (index === 0) {
-          record = saveNewSpace(stateDir, record, { space: binding });
-        }
+      onSpace: (id) => {
+        record = saveNewSpace(stateDir, record, { space: { mux: mux.name, space_id: id, space_name: name, agent_tab_id: null } });
+      },
+      onTab: (tab, index) => {
+        if (agent === null || launch === null || tabs[index]!.role !== "agent") return;
+        const runs = { ...record.agent.runs, [agent.name]: launch.run };
+        record = saveNewSpace(stateDir, record, { space: { ...record.space!, agent_tab_id: tab }, agent: { active: agent.name, runs } });
+        const { run_id, conversation_id } = launch.run;
+        launched = { name: agent.name, mode: agent.mode, run_id, conversation_id };
       },
     });
     const { error, ...space } = await opening.catch((failure: unknown) => {
@@ -391,7 +391,10 @@ async function planFor(
   }
 
   // Without trust there is a blocker already, and no layout to go by.
-  let layout = repo.trusted ? resolveLayout({ config: workspace.config, repo, layout: request.layout, agent: request.agent }) : null;
+  const reading_cwd = recorded?.reading_cwd ?? checkout.path;
+  let layout = repo.trusted
+    ? resolveLayout({ config: workspace.config, repo, layout: request.layout, agent: request.agent, cwd: reading_cwd, home: workspace.home })
+    : null;
   let agent: AgentPlan | null = null;
   let permissions: CompiledPermissions | null = null;
   if (layout !== null && repo.home !== undefined && hasAgentTab(layout)) {
@@ -401,7 +404,6 @@ async function planFor(
     const planned = planAgent(layout, { session, home: repo.home, existing, requested: request.agent, config: workspace.config });
     agent = planned.plan;
     blockers.push(...planned.blockers);
-    const reading_cwd = recorded?.reading_cwd ?? checkout.path;
     // Anything else in the way means nothing launches, and there may be no checkout to protect.
     if (agent !== null && reading_cwd !== null && blockers.length === 0) {
       const subject = { ...session, home_repo: { reading_cwd }, members: existing?.members ?? [] };

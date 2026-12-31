@@ -1,4 +1,5 @@
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Env } from "./env.ts";
 
@@ -50,6 +51,21 @@ export function readOptionalFile(path: string): string | undefined {
   } catch (error) {
     const missing = errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR";
     if (missing && lstatOrUndefined(path) === undefined) return undefined;
+    throw error;
+  }
+}
+
+/** Writes a file for the user. Fails with EEXIST unless it may replace one, and then does so in one step, with the same permissions. */
+export function writeTextFile(path: string, text: string, { replace }: { replace: boolean }): void {
+  const old = replace ? statSync(path, { throwIfNoEntry: false }) : undefined;
+  if (old === undefined) return writeFileSync(path, text, { flag: "wx" });
+  const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(temporary, text, { flag: "wx", mode: old.mode & 0o777 });
+    chmodSync(temporary, old.mode & 0o777);
+    renameSync(temporary, path);
+  } catch (error) {
+    rmSync(temporary, { force: true });
     throw error;
   }
 }

@@ -118,6 +118,8 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 | `session finish --plan` | `plan` (always `true`), `session`, `state_path`, `keep_branches`, and `keep_worktrees` as above, `members[]` (finished members), `space` (a dropped space) or null, `skip_hooks`, `can_proceed`, `blockers[]` |
 | `session drop` | `session` (`id`, `home`, `topic`), `state_path`, `keep_worktrees`, `dropped`, `members[]` (dropped members), `space` (a dropped space) or null |
 | `session drop --plan` | `plan` (always `true`), `session`, `state_path`, and `keep_worktrees` as above, `members[]` (dropped members), `space` (a dropped space) or null, `skip_hooks`, `can_proceed`, `blockers[]` |
+| `session save-layout` | `mux`, `space` (`id`, `name`, `cwd` or null), `layout` (`tabs[]`, as in the config), `toml` (the same as text), `out` (a path or null), `written`. The text output without `--out` is only the TOML. With `--exclude-self`, `layout` and `toml` don't have the tab bench runs in |
+| `session save-layout --plan` | `plan` (always `true`), the same fields with `written` false, `can_proceed`, `blockers[]`. If bench can't read the space, that is an error, not a blocker |
 | `session open-tab` | `tab`: `mux`, `action` (`created` or `reused`), `space` (`id`, `name`), `id`, `name`, `cwd`, `argv` (null for a plain shell), `terminal` (null when reused or unknown), `selected` |
 | `session open-tab --plan` | `plan` (always `true`), `mux`, `action` (`create`, `reuse`, or `unknown`), `space` or null, `id` or null, the request, `can_proceed`, `blockers[]` |
 | `session close` | `mux`, `closed`, then `id` and `name`, or `reason`: `not_open` |
@@ -134,8 +136,8 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 
 `mux` is the name of the multiplexer. It is in the `space` of `session open` and the `tab` of `session open-tab`, or next to `action` or `closed`.
 
-- **An opened space** has `mux`, `action` (`created` or `reused`), `id`, `name`, `cwd`, `selected`, `tabs[]` (`id`, `name`), and `layout` (`name`, `source`, `agent`, each can be null). `agent` is null unless a tab has `role = "agent"`, and in a plan when bench can't tell which one. A reused space can have other tabs than the layout.
-- **A planned space** has `mux`, `action` (`create`, `reuse`, or `unknown`), `id` or null, `name`, `cwd`, `select`, `layout`, `tabs[]` (`name`, `argv`, `role`: `agent` or null, `focus`), and `error` when the action is `unknown`. A tab's `argv` is null for a plain shell. With a `role`, it is what launches the agent, or null when a blocker says why bench can't. `<new-uuid>` in it stands for an id that bench makes up when it opens the session. For a home session, `cwd` is null when bench can't tell the checkout. `layout` is null, with no tabs, when you don't trust the home.
+- **An opened space** has `mux`, `action` (`created` or `reused`), `id`, `name`, `cwd`, `selected`, `tabs[]` (`id`, `name`), and `layout` (`name`, `source`, `agent`, each can be null). With `--layout-file`, `name` is null and `source` is the file. `agent` is null unless a tab has `role = "agent"`, and in a plan when bench can't tell which one. A reused space can have other tabs than the layout.
+- **A planned space** has `mux`, `action` (`create`, `reuse`, or `unknown`), `id` or null, `name`, `cwd`, `select`, `layout`, `tabs[]` (`name`, `cwd`, `argv`, `role`: `agent` or null, `focus`), and `error` when the action is `unknown`. A tab's `cwd` is null when it starts in the space's directory. If bench can't tell that directory, it is as the layout writes it. A tab's `argv` is null for a plain shell. With a `role`, it is what launches the agent, or null when a blocker says why bench can't. `<new-uuid>` in it stands for an id that bench makes up when it opens the session. For a home session, `cwd` is null when bench can't tell the checkout. `layout` is null, with no tabs, when you don't trust the home.
 - **A session** has `id` (`<home>/<topic>`), `home`, `topic`, `home_repo` (`path`, `default_branch`, `reading_cwd`, `base_oid`), `space` (`mux`, `space_id`, `space_name`, `agent_tab_id` or null) or null, `agent`, `members[]`, `created_at`, and `updated_at`. In a plan, the fields of `home_repo` that bench can't tell are null.
 - **A session's `agent`** has `active`, the name of the agent it works with or null, and `runs`, the last launch of each agent by name: `run_id`, `conversation_id` or null, `started_at`, and `confirmed_at` or null until the agent [reports](agents.md#report-the-conversation) the conversation.
 - **A member** has `id`, `self` (whether it is the home repo itself), `repo_path`, `handle`, `worktree_path`, `branch`, `base` and `base_oid` (both null for a branch that existed), `created` (whether bench created the worktree; false with `--adopt`), and `added_at`.
@@ -209,12 +211,12 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 
 | Code | Exit | Meaning |
 | --- | --- | --- |
-| `USAGE_ERROR` | 2 | The command line is incomplete or contradictory, or a directory to open doesn't exist |
+| `USAGE_ERROR` | 2 | The command line is incomplete or contradictory, or a directory to open, also the `cwd` of a tab, doesn't exist. Or `session save-layout` can't write to `--out` |
 | `UNKNOWN_COMMAND` | 2 | The group or command doesn't exist |
 | `UNKNOWN_FLAG` | 2 | The flag doesn't exist |
 | `MISSING_FLAG_VALUE` | 2 | A flag needs a value and has none |
 | `UNEXPECTED_FLAG_VALUE` | 2 | A boolean flag was given a value |
-| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, bench can't use its state directory, a path in it leads to a linked worktree, a home has a problem during `wt merge`, `wt remove`, `session finish`, or `session drop`, `wt add` has no usable `worktree_dir`, the home of a session isn't trusted or has no `[home]`, or a layout needs an agent and nothing names one, or the home doesn't allow it, or bench can't write safe [permissions](agents.md#permissions) for it |
+| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, bench can't use its state directory, a path in it leads to a linked worktree, a home has a problem during `wt merge`, `wt remove`, `session finish`, or `session drop`, `wt add` has no usable `worktree_dir`, the home of a session isn't trusted or has no `[home]`, a file for `--layout-file` is missing or invalid, or a layout needs an agent and nothing names one, or the home doesn't allow it, or bench can't write safe [permissions](agents.md#permissions) for it |
 | `NOT_IN_GIT_REPO` | 1 | The current directory, or the `--repo` path, isn't in a git repo |
 | `REPO_NOT_FOUND` | 1 | The `--repo` path doesn't exist, or no home, named repo, or member has this name |
 | `AMBIGUOUS_REPO` | 1 | The `--repo` name stands for more than one repo |
@@ -235,7 +237,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `MERGE_CONFLICT` | 1 | The rebase stopped, usually on a conflict. bench undid it |
 | `MUX_NOT_CONFIGURED` | 1 | The command needs a terminal multiplexer, and neither `--mux`, `BENCH_MUX`, nor your config names one |
 | `UNKNOWN_MUX` | 1 | bench has no connector with the name from `--mux` or `BENCH_MUX` |
-| `MUX_ERROR` | 1 | bench can't reach the multiplexer, or it reports a problem |
+| `MUX_ERROR` | 1 | bench can't reach the multiplexer, or it reports a problem. Or `session save-layout` has no tab to save |
 | `MUX_NOT_FOUND` | 1 | The multiplexer has no such space or tab |
 | `MUX_EXISTS` | 1 | The space already has a tab with this name |
 | `MUX_CONFLICT` | 1 | More than one space or tab has this name, or the space is on another directory or machine. Or a session's space has another name than bench gave it, or is in another multiplexer |

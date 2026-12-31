@@ -1,11 +1,12 @@
-import { statSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { lstatSync, statSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import { attempt, BenchError } from "../../core/errors.ts";
-import { canonicalPath, canonicalPrefix, expandTilde, homeDir } from "../../core/files.ts";
+import { canonicalPath, canonicalPrefix, homeDir, writeTextFile } from "../../core/files.ts";
 import { atRoot, findRepo, type RepoLocation } from "../../git/repo.ts";
 import { listRegistered, type RegisteredWorktree } from "../../git/worktrees.ts";
 import type { MuxConnector } from "../../mux/types.ts";
-import { type CloseRequest, closeSpace, closeTab, openTab, planClose, planCloseTab, planTab } from "../../mux/spaces.ts";
+import { type CloseRequest, closeSpace, closeTab, findLocalSpace, openTab, planClose, planCloseTab, planTab } from "../../mux/spaces.ts";
+import { captureLayout, formatLayoutToml, inspectTabs } from "../../mux/save-layout.ts";
 import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
 import type { FlagValues } from "../args.ts";
 import { type CommandInput, type CommandResult, defineCommand } from "../command.ts";
@@ -13,11 +14,13 @@ import { type Field, formatArgv, formatBlock, formatOutcome } from "../format.ts
 import type { Style } from "../style.ts";
 import { closeManaged, HOME_FLAGS, managedBy, openHome } from "./session-managed.ts";
 import {
+  absolutePath,
   checkName,
   chooseMux,
   LAYOUT_FLAGS,
   MUX_FLAGS,
   openSpaceSpec,
+  requestedLayout,
   planSpaceSpec,
   spaceName,
   spacePlanFields,
@@ -106,9 +109,10 @@ async function cwdSource(input: OpenInput, dir: string): Promise<SpaceSource> {
 
   const workspace = await openWorkspace(input);
   const mux = chooseMux(input, workspace.config);
-  // With --layout, the repo has no say, so its config can't get in the way.
-  const repo = flags.layout === undefined ? await repoAround(workspace, cwd) : null;
-  const layout = await standaloneLayout(workspace.config, { repo, layout: flags.layout, agent: flags.agent });
+  const requested = requestedLayout(input);
+  // With a layout from a flag, the repo has no say, so its config can't get in the way.
+  const repo = requested === undefined ? await repoAround(workspace, cwd) : null;
+  const layout = await standaloneLayout(workspace.config, { repo, layout: requested, agent: flags.agent, cwd, home: workspace.home });
   return {
     mux,
     space: { name, cwd, select: !flags["dont-focus"], ...layout },
@@ -336,6 +340,87 @@ export const sessionCloseTab = defineCommand({
   },
 });
 
+/** Saves the tabs of an open space as a layout, for `--layout-file` or a .bench.toml. */
+export const sessionSaveLayout = defineCommand({
+  flags: {
+    space: { type: "value", valueName: "id|name", summary: "Space to save (default: the one bench runs in)" },
+    out: { type: "value", valueName: "path", summary: "Write the layout to this file instead of showing it" },
+    force: { type: "boolean", summary: "With --out: replace the file if it exists" },
+    "exclude-self": { type: "boolean", summary: "Leave out the tab bench runs in" },
+    "no-commands": { type: "boolean", summary: "Save only names, directories, and the focus, not what runs in the tabs" },
+    ...MUX_FLAGS,
+    plan: PLAN_FLAG,
+    ...CONFIG_FLAGS,
+  },
+  args: [],
+  async run(input): Promise<CommandResult> {
+    const { flags, env, style } = input;
+    if (flags.force && flags.out === undefined) throw new BenchError("USAGE_ERROR", "'--force' only works together with '--out'.");
+    const out = flags.out === undefined ? null : canonicalPrefix(absolutePath(input, flags.out));
+    const mux = chooseMux(input, openGlobalConfig(input));
+    const blocker = out === null ? undefined : checkOut(out, flags.force);
+    if (blocker !== undefined && !flags.plan) throw blocker;
+
+    const current = (await mux.findCurrentSpace?.(env)) ?? null;
+    const ref = flags.space ?? current?.spaceId;
+    if (ref === undefined) {
+      throw new BenchError("USAGE_ERROR", `This terminal isn't in a space of ${mux.name}, so bench needs '--space'.`, { hint: "Pass the id or name of the space to save." });
+    }
+    const space = await findLocalSpace(mux, ref);
+    const { layout, warnings } = captureLayout(await inspectTabs(mux, space), space.cwd, {
+      home: homeDir(env),
+      ownTerminal: current?.terminalId ?? null,
+      excludeTab: flags["exclude-self"] ? (current?.tabId ?? null) : null,
+      commands: !flags["no-commands"],
+    });
+    const toml = formatLayoutToml(layout);
+    const written = out !== null && !flags.plan;
+    if (written) writeOut(out, toml, flags.force);
+
+    const data = { mux: mux.name, space: { id: space.id, name: space.name, cwd: space.cwd ?? null }, layout, toml, out, written };
+    const label = style.accent(space.name ?? space.id);
+    if (flags.plan) {
+      const blockers = blocker === undefined ? [] : [blocker];
+      const fields = formatBlock(style, `${style.section("Plan:")} save the layout of space '${label}'`, [
+        ["mux", mux.name],
+        ["cwd", space.cwd ?? style.dim("none")],
+        ["writes", out ?? style.dim("nothing, shows the layout")],
+        ...planFields(style, [], blockers),
+      ]);
+      return { data: { plan: true, ...data, ...describeBlockers(blockers) }, human: `${fields}\n\n${toml.trimEnd()}`, warnings };
+    }
+    // Only the layout, so it can go through a pipe.
+    if (out === null) return { data, human: toml.trimEnd(), warnings };
+    const human = formatBlock(style, formatOutcome(style, true, `Saved the layout of space '${label}'`), [
+      ["file", out],
+      ["tabs", layout.tabs.map(({ name }) => name).join(", ")],
+    ]);
+    return { data, human, warnings };
+  },
+});
+
+/** Why bench can't write the file. */
+function checkOut(path: string, force: boolean): BenchError | undefined {
+  const found = lstatSync(path, { throwIfNoEntry: false });
+  if (found !== undefined && !found.isFile()) return new BenchError("USAGE_ERROR", `${path} isn't a regular file.`, { hint: "Pass another path to '--out'." });
+  if (found !== undefined && !force) return fileExists(path);
+  if (statSync(dirname(path), { throwIfNoEntry: false })?.isDirectory()) return undefined;
+  return new BenchError("USAGE_ERROR", `${dirname(path)} isn't a directory.`, { hint: "Create it first, or pass another path to '--out'." });
+}
+
+function writeOut(path: string, text: string, force: boolean): void {
+  try {
+    writeTextFile(path, text, { replace: force });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") throw fileExists(path);
+    throw new BenchError("USAGE_ERROR", `bench can't write ${path}: ${error instanceof Error ? error.message : String(error)}.`, { hint: "Pass another path to '--out'.", cause: error });
+  }
+}
+
+function fileExists(path: string): BenchError {
+  return new BenchError("USAGE_ERROR", `${path} already exists.`, { hint: "Pass '--force' to replace it, or choose another path." });
+}
+
 function describeSpace(style: Style, { id, cwd, tabs }: { id: string; cwd?: string; tabs: { name: string | null; id: string }[] }): Field[] {
   return [
     ["id", style.dim(id)],
@@ -359,12 +444,6 @@ async function repoAround(workspace: OpenedWorkspace, cwd: string): Promise<Reso
 function required(name: string, value: string | undefined): string {
   if (value !== undefined) return value;
   throw new BenchError("USAGE_ERROR", `'bench session open-tab' needs '--${name}'.`, { hint: "Run 'bench session open-tab --help' to see its flags." });
-}
-
-function absolutePath({ env, cwd }: Pick<CommandInput, "env" | "cwd">, path: string): string {
-  const expanded = expandTilde(path, homeDir(env));
-  if (expanded === undefined) throw new BenchError("USAGE_ERROR", `bench can't expand '${path}'.`, { hint: "Set HOME, or pass an absolute path." });
-  return resolve(cwd, expanded);
 }
 
 function existingDirectory(input: Pick<CommandInput, "env" | "cwd">, path: string): string {

@@ -1,19 +1,20 @@
 import { resolve } from "node:path";
 import type { Env } from "../../core/env.ts";
 import { BenchError } from "../../core/errors.ts";
-import type { CreatedTab, MuxConnector, MuxContext, MuxSpace } from "../types.ts";
+import type { CreatedTab, InspectedTab, MuxConnector, MuxContext, MuxSpace } from "../types.ts";
 
-// The only file that knows Herdr: its program, the arguments, and the answers. Herdr calls a cwd `folder`.
+// The only file that knows Herdr: its programs, the arguments, and the answers. Herdr calls a cwd `folder`.
 
 const TIMEOUT_MS = 30_000;
 
 /** Lists become JSON, booleans become text. Undefined arguments are left out. */
 type HerdrArgs = Readonly<Record<string, string | boolean | readonly string[] | undefined>>;
 
-/** Connects bench to the running Herdr window, through its program `herdr-app`. */
+/** Connects bench to the running Herdr window, through its program `herdr-app`. What runs in a terminal comes from `hc`. */
 export function createHerdrConnector({ env, cwd }: MuxContext, timeoutMs = TIMEOUT_MS): MuxConnector {
-  const app = findProgram(env.BENCH_HERDR_APP, "herdr-app", cwd);
+  const app = { path: findProgram(env.BENCH_HERDR_APP, "herdr-app", cwd), hint: "Install Herdr and check your PATH, or set BENCH_HERDR_APP to the path of herdr-app." };
   const run = (args: readonly string[]) => runProgram(app, args, env, timeoutMs);
+  const core: Program = { path: findProgram(env.HERDR_CORE_BIN, "hc", cwd), hint: "Install herdr-core and check your PATH, or set HERDR_CORE_BIN to the path of hc." };
   const doCommand = async (name: string, args: HerdrArgs): Promise<Answer> => {
     const flags = Object.entries(args).flatMap(([key, value]) =>
       value === undefined ? [] : [`--${key}`, typeof value === "string" ? value : JSON.stringify(value)],
@@ -21,10 +22,21 @@ export function createHerdrConnector({ env, cwd }: MuxContext, timeoutMs = TIMEO
     return parseAnswer(await run(["do", name, ...flags]), `run '${name}'`);
   };
 
-  const listSpaces = async (): Promise<MuxSpace[]> => {
+  const readSpaces = async (): Promise<unknown[]> => {
     const answer = parseAnswer(await run(["ls"]), "list its spaces");
     if (!Array.isArray(answer.spaces)) throw unreadable("list its spaces");
-    return answer.spaces.map(parseSpace);
+    return answer.spaces;
+  };
+  const listSpaces = async (): Promise<MuxSpace[]> => (await readSpaces()).map(parseSpace);
+  const inspectTerminal = async (id: string): Promise<Pick<InspectedTab, "cwd" | "foregroundArgv" | "problem">> => {
+    // A missing program or no answer throws. Herdr not knowing one terminal doesn't.
+    const result = await runProgram(core, ["get", id, "--json"], env, timeoutMs);
+    try {
+      return { ...parseTerminalInfo(parseAnswer(result, `describe terminal ${id}`)), problem: null };
+    } catch (error) {
+      if (!(error instanceof BenchError)) throw error;
+      return { cwd: null, foregroundArgv: null, problem: error.message };
+    }
   };
 
   return {
@@ -37,6 +49,18 @@ export function createHerdrConnector({ env, cwd }: MuxContext, timeoutMs = TIMEO
         if (tab !== undefined) return { spaceId, tabId: tab.id, terminalId };
       }
       return null;
+    },
+    async inspectSpace(id) {
+      const raw = (await readSpaces()).find((space) => isObject(space) && space.id === id);
+      if (!isObject(raw)) throw new BenchError("MUX_NOT_FOUND", `herdr has no space '${id}'.`);
+      const active = (raw.tabs as unknown[]).map((tab) => isObject(tab) && tab.active === true);
+      return Promise.all(
+        parseSpace(raw).tabs.map(async ({ id, name, terminals = [] }, index) => {
+          const [terminalId = null] = terminals;
+          const info = terminalId === null ? { cwd: null, foregroundArgv: null, problem: "It has no terminal." } : await inspectTerminal(terminalId);
+          return { id, name, active: active[index]!, terminals: terminals.length, terminalId, ...info };
+        }),
+      );
     },
     async createSpace({ name, cwd, tab }) {
       const answer = await doCommand("space.new", { name, folder: cwd, tab: tab.name, argv: tab.argv ?? undefined, focus: false });
@@ -80,19 +104,25 @@ interface ProgramResult {
   stderr: string;
 }
 
+interface Program {
+  path: string;
+  /** What to do when bench can't run it. */
+  hint: string;
+}
+
 /** Like a shell, takes a value with a slash as a path and looks up anything else on the PATH. */
 function findProgram(configured: string | undefined, name: string, cwd: string): string {
   const program = configured || name;
   return program.includes("/") ? resolve(cwd, program) : program;
 }
 
-async function runProgram(program: string, args: readonly string[], env: Env, timeoutMs: number): Promise<ProgramResult> {
+async function runProgram({ path: program, hint }: Program, args: readonly string[], env: Env, timeoutMs: number): Promise<ProgramResult> {
   let child: ReturnType<typeof spawn>;
   try {
     child = spawn(program, args, env);
   } catch (cause) {
     throw new BenchError("MUX_ERROR", `bench can't run ${program}.`, {
-      hint: "Install Herdr and check your PATH, or set BENCH_HERDR_APP to the path of herdr-app.",
+      hint,
       cause,
     });
   }
@@ -181,6 +211,16 @@ function parseSpace(value: unknown): MuxSpace {
 /** A pane can be without a terminal for a moment, so that isn't an error. */
 function parseTerminal(value: unknown): string[] {
   return isObject(value) && typeof value.terminal === "string" ? [value.terminal] : [];
+}
+
+function parseTerminalInfo({ cwd, foreground }: Answer): { cwd: string | null; foregroundArgv: string[] | null } {
+  const program = isObject(foreground) ? foreground : {};
+  const { argv } = program;
+  const isArgv = Array.isArray(argv) && argv.length > 0 && argv.every((arg) => typeof arg === "string");
+  return {
+    cwd: [program.cwd, cwd].find((path) => typeof path === "string" && path !== "") as string | undefined ?? null,
+    foregroundArgv: isArgv ? argv : null,
+  };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

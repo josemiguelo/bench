@@ -67,6 +67,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       drop: "Discard a session and remove its worktrees",
       "open-tab": "Open a tab in a space",
       "close-tab": "Close a tab",
+      "save-layout": "Save the tabs of an open space as a layout",
     },
   },
   {

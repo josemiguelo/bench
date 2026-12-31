@@ -27,9 +27,9 @@ const space = (id: string, name: string | null, at: string | undefined = cwd, ex
 
 describe("openSpace", () => {
   const tabs = [
-    { name: "agent", argv: ["claude", "a b"], role: null, focus: false },
-    { name: "edit", argv: null, role: null, focus: true },
-    { name: "log", argv: ["sh", "-c", "tail *"], role: null, focus: false },
+    { name: "agent", cwd: null, argv: ["claude", "a b"], role: null, focus: false },
+    { name: "edit", cwd: null, argv: null, role: null, focus: true },
+    { name: "log", cwd: null, argv: ["sh", "-c", "tail *"], role: null, focus: false },
   ];
   const open = (extra: Partial<SpaceRequest> = {}) => openSpace(mux, { name: "app fix", cwd, tabs, select: true, ...extra });
 
@@ -42,6 +42,40 @@ describe("openSpace", () => {
       ["selectSpace", "space1"],
       ["selectTab", "space1", "tab2"],
     ]);
+  });
+
+  test("starts a tab in its own directory", async () => {
+    await open({ tabs: [tabs[0]!, { ...tabs[1]!, cwd: scratch }], select: false });
+    expect(mux.changes).toEqual([
+      ["createSpace", { name: "app fix", cwd, tab: { name: "agent", argv: ["claude", "a b"] } }],
+      ["createTab", { space: "space1", name: "edit", cwd: scratch, argv: null }],
+    ]);
+  });
+
+  test("keeps the space on its directory when the first tab starts elsewhere", async () => {
+    const elsewhere = [{ ...tabs[0]!, cwd: scratch }, tabs[1]!];
+    expect(await open({ tabs: elsewhere })).toMatchObject({ cwd, tabs: [{ id: "tab2", name: "agent" }, { id: "tab3", name: "edit" }] });
+    expect(mux.changes).toEqual([
+      ["createSpace", { name: "app fix", cwd, tab: { name: "opening", argv: null } }],
+      ["createTab", { space: "space1", name: "agent", cwd: scratch, argv: ["claude", "a b"] }],
+      ["createTab", { space: "space1", name: "edit", cwd, argv: null }],
+      ["closeTab", "tab1"],
+      ["selectSpace", "space1"],
+      ["selectTab", "space1", "tab3"],
+    ]);
+    expect(mux.spaces).toMatchObject([{ cwd, tabs: [{ name: "agent" }, { name: "edit" }] }]);
+    expect(await open({ tabs: elsewhere })).toMatchObject({ action: "reused" });
+
+    mux.failing = ["createTab"];
+    expect(await open({ name: "other", tabs: elsewhere })).toMatchObject({ action: "created", tabs: [], error: { code: "MUX_ERROR", hint: expect.stringContaining("not complete") } });
+  });
+
+  test("changes nothing when a tab's directory is missing, unless the space is open already", async () => {
+    const missing = [tabs[0]!, { ...tabs[1]!, cwd: join(scratch, "gone") }];
+    await expect(open({ tabs: missing })).rejects.toMatchObject({ code: "USAGE_ERROR" });
+    expect(mux.changes).toEqual([]);
+    mux.spaces = [space("spX", "app fix")];
+    expect((await open({ tabs: missing })).action).toBe("reused");
   });
 
   test("shows the first tab when none has focus, and none without select", async () => {

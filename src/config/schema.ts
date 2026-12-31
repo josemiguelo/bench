@@ -27,6 +27,8 @@ export const DEFAULTS = { remote: "origin", merge_strategy: "ff-only" } as const
 /** Sets command, role, or neither. */
 export interface TabConfig {
   name: string;
+  /** Absolute, starting with `~/`, or relative to the space's directory. Absent for that directory itself. */
+  cwd?: string;
   command?: string[];
   role?: TabRole;
   focus: boolean;
@@ -222,6 +224,15 @@ export function parseBenchFile(reader: TableReader, context: FileContext): Bench
   return file;
 }
 
+/** Parses a file that has only a [layout] table. */
+export function parseLayoutTable(reader: TableReader): Layout | undefined {
+  reader.require("layout");
+  const table = reader.table("layout");
+  const layout = table && parseLayout(table);
+  reader.rejectUnknown();
+  return layout;
+}
+
 /** Reads the shared repo fields. The caller rejects unknown ones, since a .bench.toml has more. */
 function parseRepoSettings(reader: TableReader): RepoSettings {
   return defined({
@@ -289,6 +300,8 @@ function parseLayout(reader: TableReader): Layout {
   for (const [index, tab] of (tabReaders ?? []).entries()) {
     tab.require("name");
     const name = tab.string("name");
+    const cwd = tab.string("cwd");
+    if (cwd?.includes("\0")) tab.report("cwd", "can't contain a NUL character");
     const command = tab.argv("command");
     const role = tab.choice("role", TAB_ROLES);
     const focus = tab.boolean("focus") ?? false;
@@ -306,7 +319,7 @@ function parseLayout(reader: TableReader): Layout {
       focused = tab.path;
     }
     tab.rejectUnknown();
-    if (name !== undefined) tabs.push(defined({ name, command, role, focus }));
+    if (name !== undefined) tabs.push(defined({ name, cwd, command, role, focus }));
   }
   reader.rejectUnknown();
   return { tabs };

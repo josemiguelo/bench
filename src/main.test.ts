@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import pkg from "../package.json" with { type: "json" };
@@ -121,7 +121,7 @@ describe("help and version", () => {
     expect(COMMAND_GROUPS.map((group) => [group.name, Object.keys(group.commands)])).toEqual([
       ["config", ["show", "validate"]],
       ["wt", ["list", "show", "add", "merge", "remove"]],
-      ["session", ["list", "inspect", "open", "add-repo", "repair", "handoff", "close", "finish", "drop", "open-tab", "close-tab"]],
+      ["session", ["list", "inspect", "open", "add-repo", "repair", "handoff", "close", "finish", "drop", "open-tab", "close-tab", "save-layout"]],
       ["agent", ["swap", "permissions", "record-run"]],
     ]);
   });
@@ -1695,6 +1695,153 @@ ${extra}`,
     expect((await call(repo.path, "session", "open", "feature")).error.code).toBe("WORKTREE_NOT_FOUND");
   });
 
+  test("a tab can start in another directory, also the first one", async () => {
+    const { fake, env, call, feature } = setUp('[layouts.dirs]\ntabs = [{ name = "api", cwd = "api" }, { name = "top" }, { name = "tmp", cwd = "/" }]');
+    const open = (...argv: string[]) => call(feature, "session", "open", "--layout", "dirs", ...argv);
+    expect((await open("--plan")).data).toMatchObject({ can_proceed: false, blockers: [{ code: "USAGE_ERROR", message: expect.stringContaining(join(feature, "api")) }] });
+    expect(await open()).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    expect(fake.changes).toEqual([]);
+
+    mkdirSync(join(feature, "api"));
+    expect((await open("--plan")).data).toMatchObject({ can_proceed: true, space: { cwd: feature, tabs: [{ cwd: join(feature, "api") }, { cwd: null }, { cwd: "/" }] } });
+    const { stdout } = await runIn(feature, env, "session", "open", "--layout", "dirs", "--plan");
+    expect(stdout).toContain(`api: shell in ${feature}/api`);
+    expect(stdout).toContain("top: shell\n");
+    expect((await runIn(feature, env, "config", "show")).stdout).toContain("api: cwd api");
+
+    expect((await open()).data.space).toMatchObject({ cwd: feature, tabs: [{ name: "api" }, { name: "top" }, { name: "tmp" }] });
+    expect(fake.spaces).toMatchObject([{ folder: feature, tabs: [{ name: "api" }, { name: "top" }, { name: "tmp" }] }]);
+    expect(fake.changes.filter(([, , command]) => command === "tab.new").map((call) => call[call.indexOf("--folder") + 1])).toEqual([join(feature, "api"), feature, "/"]);
+    // The space is still the worktree's.
+    expect((await open()).data.space.action).toBe("reused");
+    expect(await call(feature, "session", "close")).toMatchObject({ ok: true });
+  });
+
+  test("open --layout-file uses the layout in a file, without any trust", async () => {
+    const { repo, fake, env, call, feature } = setUp();
+    writeFiles(repo.worktree("main"), { ".bench.toml": 'layout = "plain"\n' });
+    const dir = join(scratch, "layout-files");
+    writeFiles(dir, {
+      "l.toml": '[layout]\ntabs = [{ name = "edit", command = ["vi"] }]\n',
+      "ai.toml": '[[layout.tabs]]\nname = "ai"\nrole = "agent"\n',
+      "extra.toml": 'mux = "herdr"\n[layout]\ntabs = [{ name = "a", nope = 1 }]\n',
+      "empty.toml": "",
+    });
+    const open = (...argv: string[]) => call(dir, "session", "open", "feature", "--repo", "app", ...argv);
+    const layout = { name: null, source: join(dir, "l.toml"), agent: null };
+    expect((await open("--layout-file", "l.toml", "--plan")).data.space).toMatchObject({ layout, tabs: [{ name: "edit", argv: ["vi"] }] });
+    expect((await call(dir, "session", "open", "--cwd", feature, "--layout-file", "~/l.toml", "--plan")).error.code).toBe("CONFIG_ERROR");
+    const home = await runIn(scratch, { ...env, HOME: dir }, "session", "open", "--cwd", feature, "--layout-file", "~/l.toml", "--plan", "--json");
+    expect(JSON.parse(home.stdout).data.space.layout).toEqual(layout);
+    expect((await open("--layout-file", "ai.toml", "--agent", "codex", "--plan")).data.space.layout.agent).toBe("codex");
+    expect(await open("--layout-file", "l.toml", "--agent", "codex")).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    expect(await open("--layout-file", "l.toml", "--layout", "dev")).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    for (const [file, fields] of [["gone.toml", [undefined]], [".", [undefined]], ["empty.toml", ["layout"]], ["extra.toml", ["layout.tabs[0].nope", "mux"]]] as const) {
+      const { error } = await open("--layout-file", file);
+      expect({ code: error.code, fields: error.details.issues.map(({ field }: { field?: string }) => field) }).toEqual({ code: "CONFIG_ERROR", fields: [...fields] });
+    }
+    expect(fake.changes).toEqual([]);
+    expect((await open("--layout-file", "l.toml")).data.space).toMatchObject({ layout, tabs: [{ name: "edit" }] });
+  });
+
+  describe("save-layout", () => {
+    const setUpSpace = () => {
+      const all = setUp();
+      const { fake, feature, env } = all;
+      mkdirSync(join(feature, "api"));
+      fake.spaces = [
+        { id: "a", name: "app feature", folder: feature, tabs: [
+          { id: "u", name: 'my "edit"', terminals: [{ terminal: "t1" }] },
+          { id: "v", name: "api", active: true, terminals: [{ terminal: "t2" }] },
+          { id: "w", name: "me", terminals: [{ terminal: "t3" }] },
+        ] },
+        { id: "b", name: "far", folder: "/srv", machine: "vps", tabs: [{ id: "x", name: "x", terminals: [{ terminal: "t4" }] }] },
+      ];
+      fake.terminals = {
+        t1: { cwd: "/", foreground: { cwd: feature, argv: ["vi", "a b\\c"] } },
+        t2: { cwd: join(feature, "api"), foreground: { cwd: join(feature, "api"), argv: ["-zsh"] } },
+        t3: { cwd: "/", foreground: { cwd: "/", argv: ["bun", "x"] } },
+      };
+      const dir = join(feature, "api");
+      const run = async (...argv: string[]) => {
+        const { exitCode, stdout } = await runIn(dir, { ...env, HC_TERMINAL_ID: "t3" }, "session", "save-layout", ...argv, "--json");
+        return { exitCode, ...JSON.parse(stdout) };
+      };
+      return { ...all, dir, run };
+    };
+    const TOML = `[layout]
+
+[[layout.tabs]]
+name = "my \\"edit\\""
+command = ["vi", "a b\\\\c"]
+
+[[layout.tabs]]
+name = "api"
+cwd = "api"
+focus = true
+
+[[layout.tabs]]
+name = "me"
+cwd = "/"
+`;
+
+    test("shows the layout of the space it runs in", async () => {
+      const { fake, env, feature, dir, run } = setUpSpace();
+      const { exitCode, stdout, stderr } = await runIn(dir, { ...env, HC_TERMINAL_ID: "t3" }, "session", "save-layout");
+      expect({ exitCode, stdout }).toEqual({ exitCode: 0, stdout: TOML });
+      expect(stderr).toContain("bench runs in it");
+      expect((await run()).data).toEqual({
+        mux: "herdr",
+        space: { id: "a", name: "app feature", cwd: feature },
+        layout: { tabs: [{ name: 'my "edit"', command: ["vi", "a b\\c"], focus: false }, { name: "api", cwd: "api", focus: true }, { name: "me", cwd: "/", focus: false }] },
+        toml: TOML,
+        out: null,
+        written: false,
+      });
+      const plain = await run("--no-commands", "--space", "app feature");
+      expect(plain.data.toml).toBe(TOML.replace(/command = .*\n/, ""));
+      expect(plain.warnings).toBeUndefined();
+      const others = await run("--exclude-self");
+      expect(others.data.toml).toBe(TOML.slice(0, TOML.lastIndexOf("\n[[layout.tabs]]")));
+      expect(others.warnings).toBeUndefined();
+      fake.spaces = fake.spaces.map((space) => ({ ...space, tabs: space.tabs.map((tab) => ({ ...tab, active: tab.id === "w" })) }));
+      expect((await run("--exclude-self", "--plan")).data.layout.tabs).toMatchObject([{ focus: true }, { name: "api", focus: false }]);
+      const all = fake.spaces;
+      fake.spaces = all.map((space) => ({ ...space, tabs: space.tabs.filter(({ id }) => id === "w" || id === "x") }));
+      expect(await run("--exclude-self")).toMatchObject({ exitCode: 1, error: { code: "MUX_ERROR" } });
+      fake.spaces = all;
+      expect(await run("--space", "b")).toMatchObject({ exitCode: 1, error: { code: "MUX_CONFLICT" } });
+      expect(await run("--space", "nope")).toMatchObject({ error: { code: "MUX_NOT_FOUND" } });
+      expect(await run("--force")).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+      expect(JSON.parse((await runIn(dir, env, "session", "save-layout", "--json")).stdout).error).toMatchObject({ code: "USAGE_ERROR", hint: expect.stringContaining("space") });
+      expect(fake.changes).toEqual([]);
+    });
+
+    test("--out writes a file that opens the same tabs, and replaces one only with --force", async () => {
+      const { env, dir, feature, run } = setUpSpace();
+      const out = join(dir, "l.toml");
+      const before = snapshot(dir);
+      expect((await run("--out", "l.toml", "--plan")).data).toMatchObject({ plan: true, out, written: false, toml: TOML, can_proceed: true });
+      expect((await runIn(dir, { ...env, HC_TERMINAL_ID: "t3" }, "session", "save-layout", "--plan")).stdout).toEndWith(`\n\n${TOML}`);
+      expect(snapshot(dir)).toEqual(before);
+      expect(await run("--out", "gone/l.toml")).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+      expect(await run("--out", ".")).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+
+      expect((await run("--out", "l.toml")).data).toMatchObject({ out, written: true });
+      expect(readFileSync(out, "utf8")).toBe(TOML);
+      const opened = await runIn(dir, env, "session", "open", "--cwd", feature, "--name", "again", "--layout-file", "l.toml", "--json");
+      expect(JSON.parse(opened.stdout).data.space.tabs.map(({ name }: { name: string }) => name)).toEqual(['my "edit"', "api", "me"]);
+
+      writeFileSync(out, "mine");
+      expect(await run("--out", "l.toml")).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR", hint: expect.stringContaining("--force") } });
+      expect((await run("--out", "l.toml", "--plan")).data).toMatchObject({ can_proceed: false, blockers: [{ code: "USAGE_ERROR" }] });
+      expect(readFileSync(out, "utf8")).toBe("mine");
+      expect((await run("--out", "l.toml", "--force")).data.written).toBe(true);
+      expect(readFileSync(out, "utf8")).toBe(TOML);
+      expect(readdirSync(dir)).toEqual(["l.toml"]);
+    });
+  });
+
   test("open --name gives a worktree's space another name", async () => {
     const { repo, fake, env, call, feature } = setUp();
     const open = (...argv: string[]) => call(repo.path, "session", "open", "feature", ...argv);
@@ -2229,6 +2376,25 @@ tabs = [{ name = "agent", role = "agent" }]
     expect(gitInventory(repo)).toBe(before);
   });
 
+  test("open --layout-file works for a session, whose space stays on the checkout", async () => {
+    const { repo, fake, call, open, cwd } = setUp();
+    const file = join(repo.path, "l.toml");
+    writeFiles(repo.path, { "l.toml": '[layout]\ntabs = [{ name = "ai", role = "agent", cwd = "/" }, { name = "sh" }]\n' });
+    expect((await open("foo", "--layout-file", file, "--agent", "codex", "--plan")).data).toMatchObject({
+      space: { cwd, layout: { name: null, source: file, agent: "codex" }, tabs: [{ cwd: "/" }, { cwd: null }] },
+      can_proceed: true,
+    });
+    const { data } = await open("foo", "--layout-file", file, "--agent", "codex");
+    expect(data.session.space).toMatchObject({ space_id: "sp1", agent_tab_id: "tb2" });
+    expect(fake.spaces).toMatchObject([{ folder: cwd, tabs: [{ id: "tb2", name: "ai" }, { name: "sh" }] }]);
+    expect((await open("foo")).data.action).toBe("reused");
+    expect((await call("close", "--in", "hq/foo")).ok).toBe(true);
+    writeFiles(repo.path, { "l.toml": '[layout]\ntabs = [{ name = "sh", cwd = "gone" }]\n' });
+    expect((await open("foo", "--layout-file", file, "--plan")).data.blockers).toMatchObject([{ code: "USAGE_ERROR" }]);
+    // Without a space, no tab starts anywhere.
+    expect((await open("foo", "--layout-file", file, "--no-mux-space", "--plan")).data.can_proceed).toBe(true);
+  });
+
   test("a plan needs no state directory, and changes nothing", async () => {
     const { repo, fake, state, env, open, path, cwd } = setUp();
     const before = snapshot(repo.path);
@@ -2244,7 +2410,7 @@ tabs = [{ name = "agent", role = "agent" }]
       space: {
         ...{ mux: "herdr", action: "create", id: null, name: "mine", cwd, select: false },
         layout: { name: null, source: null, agent: null },
-        tabs: [{ name: "shell", argv: null, role: null, focus: true }],
+        tabs: [{ name: "shell", cwd: null, argv: null, role: null, focus: true }],
       },
       agent: null,
       can_proceed: true,

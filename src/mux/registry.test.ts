@@ -56,7 +56,8 @@ describe("isolation", () => {
 
   test("only the Herdr connector knows Herdr's program", () => {
     expect(mentioning(/herdr-app|BENCH_HERDR_APP/)).toEqual(["mux/connectors/herdr.ts"]);
-    expect(mentioning(/herdr-open|BENCH_HC|\bhc\b/)).toEqual([]);
+    expect(mentioning(/\bhc\b|HERDR_CORE_BIN|HC_TERMINAL_ID/)).toEqual(["mux/connectors/herdr.ts"]);
+    expect(mentioning(/herdr-open/)).toEqual([]);
     // Everywhere else it is just a name in the registry.
     expect(mentioning(/herdr/i)).toEqual(["mux/connectors/herdr.ts", "mux/registry.ts"]);
   });

@@ -65,22 +65,54 @@ If a tab can't be created, the space stays open with the tabs it has. bench exit
 
 The first match wins:
 
-1. `--layout <name>`, from your global config
+1. `--layout <name>`, from your global config, or `--layout-file <path>`
 2. The repo's `layout`, from [its config](config.md#layers)
 3. `default_layout` in your global config
 4. One tab with a plain shell
 
+- A layout file has a [`[layout]`](config.md#layouts) table and nothing else. bench only reads the one you pass, and never looks for one.
 - A layout name that doesn't exist is an error.
 - bench reads the repo's config from its root, not from the worktree. A branch can't bring its own layout.
 - `--cwd` uses the config of the repo the directory is in, if there is one.
 
 **Commands.** `command` runs directly, without a shell. For pipes and globs, name the shell: `command = ["sh", "-c", "tail -f *.log | grep error"]`. A tab without a `command` or `role` is a plain shell.
 
+**Directories.** Every tab starts in the space's directory, unless it has a [`cwd`](config.md#layouts). If one doesn't exist, bench opens nothing. The space itself always stays on the worktree or directory you open, so bench finds it again. When the first tab starts somewhere else, bench therefore opens the space with a plain shell called `opening`, and closes that once the real tabs are there.
+
+In a home session, leave out the `cwd` of the agent's tab. `bench agent swap` starts agents in the home's checkout, and an agent may only find a conversation in the directory it began in.
+
 **Agents.** bench launches your agent in the tab with `role = "agent"`: `--agent`, then `default_agent` in your global config. A home session has [more rules](agents.md#which-agent), and goes back to its conversation. `--agent` takes a name, such as `claude`, not a path or arguments. Without a tab with this role, `--agent` is a `USAGE_ERROR`.
 
 If bench can't tell which agent to launch, it stops before it asks the multiplexer anything. It never opens a plain shell instead.
 
-**Trust.** A repo's `.bench.toml` can choose a layout that runs commands or has a tab with a `role` only if the repo is in your [`trusted_roots`](config.md#trust). Otherwise bench stops with `UNTRUSTED_LAYOUT`, whether the file writes the layout itself or names one of yours. A layout you choose always works: with `--layout`, in `[repos.<name>]`, or as `default_layout`. So does one with only plain shells.
+**Trust.** A repo's `.bench.toml` can choose a layout that runs commands or has a tab with a `role` only if the repo is in your [`trusted_roots`](config.md#trust). Otherwise bench stops with `UNTRUSTED_LAYOUT`, whether the file writes the layout itself or names one of yours. A layout you choose always works: with `--layout` or `--layout-file`, in `[repos.<name>]`, or as `default_layout`. So does one with only plain shells.
+
+## Save a layout
+
+```sh
+bench session save-layout                      # show the layout of the space you are in
+bench session save-layout --out my.toml
+bench session open fix --layout-file my.toml
+```
+
+It reads the tabs of an open space: their names, order, directories, what runs in them, and which one has the focus. It changes nothing in the multiplexer. The result works with `--layout-file` and in a `.bench.toml`.
+
+| Flag | Effect |
+| --- | --- |
+| `--space` | Id or name of the space. Without it, the one bench runs in |
+| `--out` | Writes to this file. Its directory has to exist |
+| `--force` | With `--out`: replaces a file that exists |
+| `--exclude-self` | Leaves out the tab bench runs in, such as one a launcher opens for it. If that tab has the focus, the first one left gets it. If no tab is left, that is a `MUX_ERROR` |
+| `--no-commands` | Leaves out what runs in the tabs |
+| `--plan` | Shows the layout and where it would go, and writes nothing |
+
+- Directories inside the space's own are relative to it. Others start with `~/` or are absolute.
+- A shell is saved with its command when it has `-c`, as in `sh -c 'tail -f *.log'`. Any other shell is saved as a tab without a `command`. bench warns when that shell runs a script.
+- bench's own tab is saved without a `command`, unless `--exclude-self` leaves it out completely.
+- A tab with more than one terminal is saved with its first one, and a tab bench can't look into with only its name. bench warns about both.
+- Commands are saved exactly as they run, with every argument. Read the file before you share it: it can contain a password, a prompt, or the id of a conversation. For an agent, `role = "agent"` is usually better than its command.
+
+A space on another machine is a `MUX_CONFLICT`.
 
 ## Open a tab
 

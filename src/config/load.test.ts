@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { ConfigIssue } from "../core/errors.ts";
 import { BUILT_INS, makeScratch, writeFiles } from "../testing/git-fixture.ts";
-import { configError, readBenchFile, readGlobalConfig } from "./load.ts";
+import { configError, parseLayoutFile, readBenchFile, readGlobalConfig, readLayoutFile } from "./load.ts";
 
 const HOME = "/home/me";
 const scratch = makeScratch("bench-load-");
@@ -512,5 +512,36 @@ describe("agents", () => {
       issues: [],
     });
     expect(bench("[home]\ndefault_agent = 'mine'").issues).toEqual([]);
+  });
+});
+
+describe("the directory of a layout's tab", () => {
+  test("is kept as written, also in a repo's layout", () => {
+    expect(load('[layouts.x]\ntabs = [{ name = "a", cwd = "~/x" }, { name = "b", cwd = "s/api" }]').layouts[0]?.tabs.map(({ cwd }) => cwd)).toEqual(["~/x", "s/api"]);
+    expect(bench('[layout]\ntabs = [{ name = "a", cwd = "/x" }]').value.layout).toEqual({ tabs: [{ name: "a", cwd: "/x", focus: false }] });
+  });
+
+  test("can't be blank or contain a NUL", () => {
+    for (const cwd of ['""', '" "', "1", '"a\\u0000b"']) expect(globalIssues(`[layouts.x]\ntabs = [{ name = "a", cwd = ${cwd} }]`)).toEqual([expect.stringContaining("layouts.x.tabs[0].cwd")]);
+  });
+});
+
+describe("a layout file", () => {
+  test("has a layout and nothing else", () => {
+    expect(parseLayoutFile('[[layout.tabs]]\nname = "a"', "/f")).toEqual({ value: { tabs: [{ name: "a", focus: false }] }, issues: [] });
+    const fields = (text: string) => parseLayoutFile(text, "/f").issues.map(({ field }) => field);
+    expect(fields("")).toEqual(["layout"]);
+    expect(fields('layout = "dev"')).toEqual(["layout"]);
+    expect(fields('remote = "x"\n[layout]\ntabs = [{ name = "a", nope = 1 }]')).toEqual(["layout.tabs[0].nope", "remote"]);
+    expect(fields("[layout")).toEqual([undefined]);
+  });
+
+  test("has to be a file", () => {
+    const dir = write({ "l.toml": '[layout]\ntabs = [{ name = "a" }]' });
+    symlinkSync(join(dir, "l.toml"), join(dir, "link"));
+    expect(readLayoutFile(join(dir, "link"))).toEqual({ tabs: [{ name: "a", focus: false }], source: join(dir, "l.toml") });
+    for (const [path, message] of [[dir, "regular file"], [join(dir, "gone"), "doesn't exist"]] as const) {
+      expect(() => readLayoutFile(path)).toThrow(expect.objectContaining({ code: "CONFIG_ERROR", details: { issues: [{ file: path, message: expect.stringContaining(message) }] } }));
+    }
   });
 });

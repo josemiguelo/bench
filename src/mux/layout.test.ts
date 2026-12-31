@@ -1,6 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { TabConfig } from "../config/schema.ts";
-import { type LayoutRequest, resolveLayout } from "./layout.ts";
+import { makeScratch } from "../testing/git-fixture.ts";
+import { checkTabDirs, type LayoutRequest as FullRequest, resolveLayout as resolveAt } from "./layout.ts";
+
+type LayoutRequest = Omit<FullRequest, "cwd" | "home"> & Partial<Pick<FullRequest, "cwd" | "home">>;
+const resolveLayout = (request: LayoutRequest) => resolveAt({ cwd: "/work", home: "/home/me", ...request });
 
 const BENCH = "/repo/.bench.toml";
 const GLOBAL = "/config/config.toml";
@@ -45,7 +51,7 @@ describe("which layout", () => {
       name: null,
       source: null,
       agent: null,
-      tabs: [{ name: "shell", argv: null, role: null, focus: true }],
+      tabs: [{ name: "shell", cwd: null, argv: null, role: null, focus: true }],
     });
   });
 
@@ -83,7 +89,7 @@ describe("trust", () => {
   });
 
   test("accepts plain tabs, also in your own layout by name", () => {
-    expect(resolveLayout({ config, repo: repo({ tabs: [tab("plain")] }) }).tabs).toEqual([{ name: "plain", argv: null, role: null, focus: false }]);
+    expect(resolveLayout({ config, repo: repo({ tabs: [tab("plain")] }) }).tabs).toEqual([{ name: "plain", cwd: null, argv: null, role: null, focus: false }]);
     expect(resolveLayout({ config, repo: repo("global") })).toMatchObject({ name: "global", source: GLOBAL });
   });
 });
@@ -96,7 +102,7 @@ describe("tabs", () => {
 
   test("keeps a role, without anything to run", () => {
     const own = { tabs: [tab("ai", { role: "agent", focus: true })] };
-    expect(resolveLayout({ config, repo: repo(own, true) }).tabs).toEqual([{ name: "ai", argv: null, role: "agent", focus: true }]);
+    expect(resolveLayout({ config, repo: repo(own, true) }).tabs).toEqual([{ name: "ai", cwd: null, argv: null, role: "agent", focus: true }]);
   });
 });
 
@@ -129,5 +135,39 @@ describe("agent", () => {
 
   test.each(["/usr/bin/claude", "./claude", "claude --resume", "a;b", "$(x)", "-x", ""])("can't be %j", (agent) => {
     expect(caught({ config, repo: null, layout: "ai", agent })).toMatchObject({ code: "USAGE_ERROR", message: `'${agent}' isn't a valid agent name.` });
+  });
+});
+
+describe("the directory of a tab", () => {
+  const scratch = makeScratch("bench-layout-");
+  afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+  mkdirSync(join(scratch, "api"));
+  symlinkSync(join(scratch, "api"), join(scratch, "link"));
+  writeFileSync(join(scratch, "file"), "");
+  const cwds = (cwd: string | null, ...tabs: string[]) =>
+    resolveLayout({ config: { layouts: [named("x", tab("none"), ...tabs.map((at) => tab("t", { cwd: at })))] }, repo: null, layout: "x", cwd, home: scratch }).tabs.map((resolved) => resolved.cwd);
+
+  test("starts from the space's directory, and is null when it is the same", () => {
+    expect(cwds(scratch, "api", "./link", "~/api", "~", ".", scratch, "/", "../gone")).toEqual([null, join(scratch, "api"), join(scratch, "api"), join(scratch, "api"), null, null, null, "/", join(scratch, "../gone")]);
+    // The space's directory is unknown, so only some of them are certain.
+    expect(cwds(null, "api", "~/api")).toEqual([null, "api", join(scratch, "api")]);
+    expect(caught({ config: { layouts: [named("x", tab("t", { cwd: "~/a" }))] }, repo: null, layout: "x", home: undefined })).toMatchObject({ code: "CONFIG_ERROR" });
+  });
+
+  test("has to exist", () => {
+    const at = (cwd: string | null) => [{ name: "t", cwd, argv: null, role: null, focus: false }];
+    for (const cwd of [null, join(scratch, "api")]) checkTabDirs(at(cwd));
+    for (const cwd of ["gone", "file"]) expect(() => checkTabDirs(at(join(scratch, cwd)))).toThrow(expect.objectContaining({ code: "USAGE_ERROR", message: expect.stringContaining(join(scratch, cwd)) }));
+  });
+});
+
+describe("a layout file", () => {
+  const file = (...tabs: TabConfig[]) => ({ source: "/x/my.toml", tabs });
+
+  test("wins over everything, needs no trust, and follows the rules for agents", () => {
+    const own = repo({ tabs: [tab("own", { command: ["evil"] })] });
+    expect(resolveLayout({ config, repo: own, layout: file(tab("t", { command: ["vi"] })) })).toMatchObject({ name: null, source: "/x/my.toml", agent: null, tabs: [{ argv: ["vi"] }] });
+    expect(resolveLayout({ config, repo: own, layout: file(tab("t", { role: "agent" })), agent: "claude" })).toMatchObject({ agent: "claude" });
+    expect(caught({ config, repo: null, layout: file(tab("t")), agent: "claude" })).toMatchObject({ code: "USAGE_ERROR" });
   });
 });

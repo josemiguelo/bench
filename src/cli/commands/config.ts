@@ -309,6 +309,7 @@ function formatHook(style: Style, hook: HookConfig): string {
 
 function formatTab(style: Style, tab: TabConfig): string {
   const parts = [style.bold(tab.name)];
+  if (tab.cwd !== undefined) parts.push(`cwd ${tab.cwd}`);
   if (tab.command !== undefined) parts.push(`command ${formatArgv(style, tab.command)}`);
   if (tab.role !== undefined) parts.push(`role ${tab.role}`);
   return `${parts.join(": ")}${tab.focus ? ` ${style.badge("(focus)")}` : ""}`;

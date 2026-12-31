@@ -6,7 +6,7 @@ export interface FakeSpace {
   name: string | null;
   folder?: string | null;
   machine?: string | null;
-  tabs: { id: string; name: string | null; terminals?: { terminal: string | null }[] }[];
+  tabs: { id: string; name: string | null; active?: boolean; terminals?: { terminal: string | null }[] }[];
 }
 
 /** Keeps its spaces in state.json, logs each call to calls.jsonl, and fails the calls named in fail.json. */
@@ -47,16 +47,36 @@ if (command !== "ls") save();
 process.stdout.write(JSON.stringify(answer));
 `;
 
-/** Stands in for the `herdr-app` program. */
+/** Answers `get <terminal> --json` from terminals.json. */
+const CORE = `
+const { readFileSync } = require("node:fs");
+const { dirname, join } = require("node:path");
+const [command, id, json] = process.argv.slice(2);
+if (command !== "get" || json !== "--json") process.exit(2);
+const info = JSON.parse(readFileSync(join(dirname(process.argv[1]), "terminals.json"), "utf8"))[id];
+if (info === undefined) process.stderr.write(JSON.stringify({ error: { message: "no terminal " + id } }));
+else process.stdout.write(JSON.stringify(info));
+process.exit(info === undefined ? 3 : 0);
+`;
+
+export interface FakeTerminal {
+  cwd?: string;
+  foreground?: { cwd?: string; argv?: string[] } | null;
+}
+
+/** Stands in for the `herdr-app` and `hc` programs. */
 export class FakeHerdr {
-  readonly env: { BENCH_HERDR_APP: string };
+  readonly env: { BENCH_HERDR_APP: string; HERDR_CORE_BIN: string };
 
   constructor(private readonly dir: string) {
     mkdirSync(dir, { recursive: true });
     const path = join(dir, "herdr-app");
-    this.env = { BENCH_HERDR_APP: path };
-    writeFileSync(path, `#!${process.execPath}\n${PROGRAM}`);
-    chmodSync(path, 0o755);
+    const core = join(dir, "hc");
+    this.env = { BENCH_HERDR_APP: path, HERDR_CORE_BIN: core };
+    for (const [file, program] of [[path, PROGRAM], [core, CORE]] as const) {
+      writeFileSync(file, `#!${process.execPath}\n${program}`);
+      chmodSync(file, 0o755);
+    }
   }
 
   get spaces(): FakeSpace[] {
@@ -65,6 +85,11 @@ export class FakeHerdr {
 
   set spaces(spaces: FakeSpace[]) {
     writeFileSync(join(this.dir, "state.json"), JSON.stringify(spaces));
+  }
+
+  /** What `hc` says about each terminal. It knows no others. */
+  set terminals(terminals: Record<string, FakeTerminal>) {
+    writeFileSync(join(this.dir, "terminals.json"), JSON.stringify(terminals));
   }
 
   /** Makes a command fail, such as `ls` or `tab.new`. `killCaller` ends bench, as closing its own space does. Only for a bench in its own process. */

@@ -35,7 +35,7 @@ import { type CommandInput, type CommandResult, defineCommand } from "../command
 import { type Field, formatArgv, formatBlock, formatFields, formatNotes, formatOutcome, formatTable, plural } from "../format.ts";
 import type { DocumentedFlags } from "../help.ts";
 import type { Style } from "../style.ts";
-import { chooseMux, configuredMux, describeLayout, permissionFields, describeSpacePlan, type LAYOUT_FLAGS, MUX_FLAGS, spacePlanFields } from "./session-shared.ts";
+import { chooseMux, configuredMux, describeLayout, permissionFields, describeSpacePlan, type LAYOUT_FLAGS, MUX_FLAGS, requestedLayout, spacePlanFields } from "./session-shared.ts";
 import { CONFIG_FLAGS, homeWarnings, openGlobalConfig, openWorkspace, type REPO_FLAGS } from "./shared.ts";
 import { formatStatus, summarize, withoutRepeats } from "./wt.ts";
 import { commitField, describeMerge, describeMergePlan, mergeFields } from "./wt-merge.ts";
@@ -78,7 +78,7 @@ export async function openHome(input: OpenHomeInput, home: string): Promise<Comm
   const workspace = await openWorkspace(input);
   const stateDir = resolveStateDir(env, cwd);
   const context = { workspace, homes: workspace.homes, stateDir };
-  const request: SessionRequest = { home, topic: args.name, name: flags.name, layout: flags.layout, agent: flags.agent };
+  const request: SessionRequest = { home, topic: args.name, name: flags.name, layout: requestedLayout(input), agent: flags.agent };
   const mux = flags["no-mux-space"] ? null : chooseMux(input, workspace.config);
   const select = !flags["dont-focus"];
   // Problems of this home are errors, so only the other homes are left to warn about.

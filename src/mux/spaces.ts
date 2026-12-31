@@ -1,6 +1,6 @@
 import { BenchError } from "../core/errors.ts";
 import { canonicalPrefix } from "../core/files.ts";
-import type { SpaceTab } from "./layout.ts";
+import { checkTabDirs, type SpaceTab } from "./layout.ts";
 import type { MuxConnector, MuxSpace, MuxTab } from "./types.ts";
 
 // The safety rules for every multiplexer. The plan functions only read. Each operation starts with its plan, so both refuse the same things.
@@ -25,10 +25,11 @@ export interface OpenedSpace {
   error?: BenchError;
 }
 
-/** Finds the space `openSpace` would reuse. Throws MUX_CONFLICT when the name stands for something else. */
-export async function planSpace(mux: MuxConnector, { name, cwd }: Pick<SpaceRequest, "name" | "cwd">): Promise<MuxSpace | undefined> {
+/** Finds the space `openSpace` would reuse. Throws MUX_CONFLICT when the name stands for something else, and checks the tabs of a new one. */
+export async function planSpace(mux: MuxConnector, { name, cwd, tabs }: Pick<SpaceRequest, "name" | "cwd" | "tabs">): Promise<MuxSpace | undefined> {
   const space = findByName(mux, await mux.listSpaces(), name);
   if (space !== undefined) checkCwd(space, cwd);
+  else checkTabDirs(tabs);
   return space;
 }
 
@@ -45,25 +46,41 @@ export async function openSpace(mux: MuxConnector, request: SpaceRequest): Promi
 export interface CreateOptions {
   /** What closes the space again, for the hint when only part of it opens. */
   closeCommand: (id: string) => string;
-  /** Called right after each tab exists, with its place in the layout. The space exists since the first one. When it throws, bench stops there. */
-  onTab?: (space: string, tab: string, index: number) => void;
+  /** Called right after the space exists. When it throws, bench stops there. */
+  onSpace?: (space: string) => void;
+  /** Called right after each tab exists, with its place in the layout. When it throws, bench stops there. */
+  onTab?: (tab: string, index: number) => void;
 }
 
-/** Creates a space with all its tabs. Check first that its name is free. */
-export async function createFullSpace(mux: MuxConnector, request: SpaceRequest, { closeCommand, onTab }: CreateOptions): Promise<OpenedSpace> {
+/** What the first tab is called until the real ones exist, when it can't be in the space's directory. */
+const PLACEHOLDER = "opening";
+
+/**
+ * Creates a space with all its tabs. Check first that its name is free.
+ *
+ * A multiplexer opens a space on the directory of its first tab, and bench finds spaces by their
+ * directory. So when the first tab belongs somewhere else, a plain shell holds its place until the real tabs exist.
+ */
+export async function createFullSpace(mux: MuxConnector, request: SpaceRequest, { closeCommand, onSpace, onTab }: CreateOptions): Promise<OpenedSpace> {
   const { name, cwd, tabs, select } = request;
   const [first, ...rest] = tabs;
   if (first === undefined) throw new Error("a layout needs at least one tab");
   // Nothing takes the focus until every tab is there.
-  const { id: space, tab } = await mux.createSpace({ name, cwd, tab: { name: first.name, argv: first.argv } });
-  onTab?.(space, tab.id, 0);
-  const opened: OpenedSpace = { action: "created", id: space, name, cwd, selected: false, tabs: [{ id: tab.id, name: first.name }] };
+  const elsewhere = first.cwd !== null;
+  const { id: space, tab } = await mux.createSpace({ name, cwd, tab: elsewhere ? { name: PLACEHOLDER, argv: null } : { name: first.name, argv: first.argv } });
+  onSpace?.(space);
+  const opened: OpenedSpace = { action: "created", id: space, name, cwd, selected: false, tabs: [] };
+  const add = (id: string, tabName: string): void => {
+    opened.tabs.push({ id, name: tabName });
+    onTab?.(id, opened.tabs.length - 1);
+  };
+  if (!elsewhere) add(tab.id, first.name);
   try {
-    for (const { name: tabName, argv } of rest) {
-      const { id } = await mux.createTab({ space, name: tabName, cwd, argv });
-      opened.tabs.push({ id, name: tabName });
-      onTab?.(space, id, opened.tabs.length - 1);
+    for (const { name: tabName, cwd: tabCwd, argv } of elsewhere ? tabs : rest) {
+      const { id } = await mux.createTab({ space, name: tabName, cwd: tabCwd ?? cwd, argv });
+      add(id, tabName);
     }
+    if (elsewhere) await mux.closeTab(tab.id);
     if (select) {
       const focused = opened.tabs[Math.max(0, tabs.findIndex(({ focus }) => focus))]!;
       await show(mux, space, focused.id);
@@ -315,6 +332,14 @@ async function show(mux: MuxConnector, space: string, tab: string): Promise<void
   await mux.selectTab(space, tab);
 }
 
+/** Finds a space on this computer by its id or name. */
+export async function findLocalSpace(mux: MuxConnector, ref: string): Promise<MuxSpace> {
+  const space = findSpace(mux, await mux.listSpaces(), ref);
+  if (space === undefined) throw notFound(mux, ref);
+  checkLocal(space);
+  return space;
+}
+
 /** An id wins over a name. */
 function findSpace(mux: MuxConnector, spaces: readonly MuxSpace[], ref: string): MuxSpace | undefined {
   return spaces.find(({ id }) => id === ref) ?? findByName(mux, spaces, ref);
@@ -338,7 +363,7 @@ function duplicateTabs(space: MuxSpace, name: string, tabs: readonly MuxTab[], h
 function checkLocal({ id, name, machine }: MuxSpace): void {
   if (machine === undefined) return;
   throw new BenchError("MUX_CONFLICT", `The space '${name ?? id}' is on another machine, ${machine}.`, {
-    hint: "bench only opens and closes spaces and tabs on this computer.",
+    hint: "bench only works with spaces and tabs on this computer.",
   });
 }
 

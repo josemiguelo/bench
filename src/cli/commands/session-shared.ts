@@ -1,7 +1,9 @@
+import { resolve } from "node:path";
 import { resolveAgent, standaloneArgv } from "../../agents/registry.ts";
 import type { CompiledPermissions } from "../../agents/types.ts";
-import type { GlobalConfig } from "../../config/load.ts";
+import { type GlobalConfig, readLayoutFile } from "../../config/load.ts";
 import { attempt, BenchError } from "../../core/errors.ts";
+import { expandTilde, homeDir } from "../../core/files.ts";
 import { hasAgentTab, type LayoutRequest, missingAgent, resolveLayout, type SpaceLayout, type SpaceTab, withAgent } from "../../mux/layout.ts";
 import { createMux } from "../../mux/registry.ts";
 import type { MuxConnector, MuxSpace } from "../../mux/types.ts";
@@ -22,6 +24,7 @@ export const MUX_FLAGS = {
 /** Flags for every command that opens a space. */
 export const LAYOUT_FLAGS = {
   layout: { type: "value", valueName: "name", summary: "Use this layout from your global config" },
+  "layout-file": { type: "value", valueName: "path", summary: "Use the [layout] table in this file" },
   agent: { type: "value", valueName: "name", summary: "Agent to run in the layout's role = 'agent' tab" },
   "dont-focus": { type: "boolean", summary: "Leave the focus where it is, and don't show the space" },
 } as const satisfies DocumentedFlags;
@@ -31,6 +34,23 @@ type MuxInput = Pick<CommandInput, "env" | "cwd"> & { flags: FlagValues<typeof M
 /** The multiplexer the user chose. Throws when there is none. */
 export function chooseMux({ flags, env, cwd }: MuxInput, config: { mux?: string }): MuxConnector {
   return createMux({ flag: flags.mux, env, config }, { env, cwd });
+}
+
+/** Expands `~`, and resolves the rest from the current directory. */
+export function absolutePath({ env, cwd }: Pick<CommandInput, "env" | "cwd">, path: string): string {
+  const expanded = expandTilde(path, homeDir(env));
+  if (expanded === undefined) throw new BenchError("USAGE_ERROR", `bench can't expand '${path}'.`, { hint: "Set HOME, or pass an absolute path." });
+  return resolve(cwd, expanded);
+}
+
+type LayoutInput = Pick<CommandInput, "env" | "cwd"> & { flags: Pick<FlagValues<typeof LAYOUT_FLAGS>, "layout" | "layout-file"> };
+
+/** The layout you ask for with a flag. You choose it yourself, so no repo has to be trusted for it. */
+export function requestedLayout(input: LayoutInput): LayoutRequest["layout"] {
+  const { layout, "layout-file": file } = input.flags;
+  if (file === undefined) return layout;
+  if (layout !== undefined) throw new BenchError("USAGE_ERROR", "You can't use '--layout' together with '--layout-file'.", { hint: "Keep one of them." });
+  return readLayoutFile(absolutePath(input, file));
 }
 
 /** A space to open. */
@@ -55,11 +75,12 @@ export async function standaloneLayout(config: GlobalConfig, request: Omit<Layou
 
 /** The space a worktree gets. Throws when bench can't use its layout. */
 export async function worktreeSpec(
-  { flags }: { flags: FlagValues<typeof LAYOUT_FLAGS> & { name?: string } },
+  input: Pick<CommandInput, "env" | "cwd"> & { flags: FlagValues<typeof LAYOUT_FLAGS> & { name?: string } },
   { workspace, repo }: Pick<ChangeTarget, "workspace" | "repo">,
   worktree: { handle: string; path: string },
 ): Promise<SpaceSpec> {
-  const layout = await standaloneLayout(workspace.config, { repo, layout: flags.layout, agent: flags.agent });
+  const { flags } = input;
+  const layout = await standaloneLayout(workspace.config, { repo, layout: requestedLayout(input), agent: flags.agent, cwd: worktree.path, home: workspace.home });
   return { name: flags.name ?? spaceName(repo, worktree), cwd: worktree.path, select: !flags["dont-focus"], ...layout };
 }
 
@@ -82,7 +103,7 @@ export interface SpacePlan {
 
 /** Looks up what opening the space would do. Works when the multiplexer isn't running, and then says why it can't tell. */
 export async function planSpaceSpec(mux: MuxConnector, space: SpaceSpec): Promise<SpacePlan> {
-  return describeSpacePlan(mux, space, await attempt(() => planSpace(mux, space)));
+  return describeSpacePlan(mux, space, await attempt(() => planSpace(mux, { ...space, tabs: space.layout.tabs })));
 }
 
 /** `found` is the space that is already open, or why bench can't use or find it. */
@@ -124,7 +145,7 @@ export function spacePlanFields(style: Style, { mux, space, action, error }: Spa
     ...(layout === null
       ? ([["layout", style.warn("unknown")]] satisfies Field[])
       : ([
-          ["layout", withOrigin(style, layout.name ?? (layout.source === null ? style.dim("none, one plain shell") : "the repo's own"), layout.source ?? undefined)],
+          ["layout", withOrigin(style, layout.name ?? (layout.source === null ? style.dim("none, one plain shell") : "unnamed"), layout.source ?? undefined)],
           ["tabs", layout.tabs.map((tab) => formatSpaceTab(style, tab, layout.agent))],
         ] satisfies Field[])),
   ];
@@ -136,11 +157,11 @@ export function checkName(name: string): string {
   throw new BenchError("USAGE_ERROR", `'${name}' can't be a name, because it starts with a dash.`);
 }
 
-function formatSpaceTab(style: Style, { name, argv, role, focus }: SpaceTab, agent: string | null): string {
+function formatSpaceTab(style: Style, { name, cwd, argv, role, focus }: SpaceTab, agent: string | null): string {
   const command = argv === null ? [] : [formatArgv(style, argv)];
   const label = role === null ? [] : [`role ${style.accent(role)}${agent === null ? "" : ` (${style.bold(agent)})`}`];
   const runs = [...label, ...command].join(" ") || style.dim("shell");
-  return `${style.bold(name)}: ${runs}${focus ? ` ${style.badge("focus")}` : ""}`;
+  return `${style.bold(name)}: ${runs}${cwd === null ? "" : ` ${style.dim("in")} ${cwd}`}${focus ? ` ${style.badge("focus")}` : ""}`;
 }
 
 export interface SpaceReport {

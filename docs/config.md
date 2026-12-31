@@ -341,11 +341,14 @@ Each tab:
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `name` | string | required | Tab title |
+| `cwd` | path | the space's directory | Where the tab starts. Absolute, starting with `~/`, or relative to the space's directory |
 | `command` | command | none | Program to run, without a shell |
 | `role` | string | none | `"agent"` marks the tab for the agent. At most one per layout |
 | `focus` | boolean | `false` | Whether the tab starts focused. At most one per layout |
 
 A tab sets `command`, `role`, or neither. With neither, it is a plain shell.
+
+The directory of a `cwd` has to exist when bench opens the space.
 
 Only `role` makes a tab the agent's tab. Its name never does. [agents.md](agents.md) explains which agent it gets.
 
@@ -355,3 +358,5 @@ A repo can have a layout of its own in `.bench.toml`:
 [layout]
 tabs = [{ name = "edit", command = ["vi", "."] }, { name = "terminal" }]
 ```
+
+A `[layout]` table can also be in a file of its own, for [`--layout-file`](sessions.md#which-layout). [`bench session save-layout`](sessions.md#save-a-layout) writes one from the tabs you have open.
