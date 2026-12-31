@@ -250,10 +250,15 @@ function formatMember(
   style: Style,
   member: Omit<Membership, "home">,
 ): string {
-  const { id, protected_refs, source } = member;
+  const { id, base_branch, protected_refs, source } = member;
   // Only refs that other files protect too need their own note.
   const refs = memberRefs(member).map(([ref, files]) => (files.length === 1 && files[0] === source ? ref : withOrigin(style, ref, files.join(", "))));
-  return withOrigin(style, protected_refs === undefined ? id : `${id}, protected_refs ${refs.join(" ")}`, source);
+  const parts = [
+    id,
+    ...(base_branch === undefined ? [] : [`base_branch ${base_branch}`]),
+    ...(protected_refs === undefined ? [] : [`protected_refs ${refs.join(" ")}`]),
+  ];
+  return withOrigin(style, parts.join(", "), source);
 }
 
 function orNone(style: Style, value: string | null | undefined): string {

@@ -19,6 +19,7 @@ function record(home: string, topic: string): SessionRecord {
     topic,
     home_repo: { path: "/repo", default_branch: "main", reading_cwd: "/repo/main", base_oid: "abc" },
     space: null,
+    members: [],
     created_at: "2026-01-01T00:00:00.000Z",
     updated_at: "2026-01-01T00:00:00.000Z",
   };
@@ -92,6 +93,41 @@ describe("files", () => {
     expect(sessions.map(({ id }) => id)).toEqual(["a/a", "a/b__c", "a__b/c", "b/x"]);
   });
 
+  const member = {
+    ...{ id: "app", self: false, repo_path: "/app", handle: "foo", worktree_path: "/app/foo", branch: "foo" },
+    ...{ base: "main", base_oid: "abc", created: true, added_at: "2026-01-01T00:00:00.000Z" },
+  };
+
+  test("keep their members, in order, also in the public form", () => {
+    const state = newState();
+    const members = [member, { ...member, id: "hq", self: true, repo_path: "/hq", base: null, base_oid: null }];
+    const saved = { ...record("hq", "foo"), members };
+    writeSession(state, saved);
+    expect(readSession(state, sessionId("hq", "foo"))).toEqual(saved);
+    expect(toPublicSession(saved).members).toEqual(members);
+  });
+
+  test.each([
+    ["no list", undefined, "'members' is missing or wrong"],
+    ["an object", {}, "'members' is missing or wrong"],
+    ["a name only", ["app"], "'members[0]' isn't a JSON object"],
+    ["an empty name", [{ ...member, id: "" }], "'members[0].id'"],
+    ["self as text", [{ ...member, self: "no" }], "'members[0].self'"],
+    ["a relative repo", [{ ...member, repo_path: "app" }], "'members[0].repo_path'"],
+    ["a relative worktree", [{ ...member, worktree_path: "app/foo" }], "'members[0].worktree_path'"],
+    ["an empty base", [{ ...member, base: "" }], "'members[0].base'"],
+    ["no base", [{ ...member, base_oid: undefined }], "'members[0].base_oid'"],
+    ["a wrong time", [{ ...member, added_at: "soon" }], "'members[0].added_at'"],
+    ["an unknown field", [{ ...member, agent: "x" }], "'members[0].agent' isn't a field"],
+    ["a name twice", [member, { ...member, repo_path: "/other" }], "'members[1].id' is there twice"],
+    ["a repo twice", [member, { ...member, id: "other" }], "'members[1].repo_path' is there twice"],
+  ])("members with %s are a STATE_ERROR", (_, members, message) => {
+    const state = newState();
+    const path = sessionPath(state, { home: "hq", topic: "foo" });
+    writeFiles(dirname(path), { [basename(path)]: JSON.stringify({ ...record("hq", "foo"), members }) });
+    expect(() => readSession(state, sessionId("hq", "foo"))).toThrow(expect.objectContaining({ code: "STATE_ERROR", message: expect.stringContaining(message) }));
+  });
+
   test("the version stays in the file", () => {
     const { version, ...rest } = record("hq", "foo");
     expect(version).toBe(1);
@@ -113,7 +149,7 @@ describe("files", () => {
     ["a relative path", JSON.stringify({ ...good, home_repo: { ...good.home_repo, reading_cwd: "x" } }), "'home_repo.reading_cwd'"],
     ["no space", JSON.stringify({ ...good, space: undefined }), "'space'"],
     ["half a space", JSON.stringify({ ...good, space: { mux: "mock" } }), "'space.space_id'"],
-    ["an unknown field", JSON.stringify({ ...good, members: [] }), "'members' isn't a field"],
+    ["an unknown field", JSON.stringify({ ...good, runs: {} }), "'runs' isn't a field"],
     ["an unknown field in the repo", JSON.stringify({ ...good, home_repo: { ...good.home_repo, x: 1 } }), "'home_repo.x' isn't a field"],
     ["an unknown field in the space", JSON.stringify({ ...good, space: { ...space, agent_tab_id: "t" } }), "'space.agent_tab_id' isn't a field"],
     ["a field named like a method", JSON.stringify({ ...good, toString: 1 }), "'toString' isn't a field"],

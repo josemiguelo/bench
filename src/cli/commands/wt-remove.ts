@@ -5,6 +5,7 @@ import { planRemove, type RemovePlan, runCommand } from "../../git/mutate.ts";
 import { listRegistered, type Worktree } from "../../git/worktrees.ts";
 import { type CommandResult, defineCommand } from "../command.ts";
 import { formatArgv, formatBlock, formatOutcome } from "../format.ts";
+import type { HookPlan } from "../../repos/hooks.ts";
 import type { Style } from "../style.ts";
 import { formatStatus, summarize, withoutRepeats } from "./wt.ts";
 import {
@@ -13,7 +14,6 @@ import {
   describePlan,
   findPath,
   findTarget,
-  type HookPlan,
   lockTarget,
   openTarget,
   planFields,

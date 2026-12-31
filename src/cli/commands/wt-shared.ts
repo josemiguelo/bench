@@ -1,11 +1,12 @@
 import { configError } from "../../config/load.ts";
 import type { HookPhase } from "../../config/schema.ts";
 import { BenchError } from "../../core/errors.ts";
-import type { HookResult, PlannedHook } from "../../core/hooks.ts";
+import type { HookResult } from "../../core/hooks.ts";
 import { resolveStateDir, withRepoLock } from "../../core/lock.ts";
+import type { AddPlan } from "../../git/mutate.ts";
 import { atRoot, type RepoLocation } from "../../git/repo.ts";
 import { findWorktree, type RegisteredWorktree } from "../../git/worktrees.ts";
-import { hookValues, planRepoHooks } from "../../repos/hooks.ts";
+import { type HookPlan, planPhase as planRepoPhase } from "../../repos/hooks.ts";
 import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
 import { locateTarget } from "../../repos/target.ts";
 import type { FlagValues } from "../args.ts";
@@ -14,6 +15,28 @@ import { type Field, formatArgv, formatFailClosed, formatNotes, formatOutcome, f
 import type { DocumentedFlags } from "../help.ts";
 import { type Style, stripAnsi } from "../style.ts";
 import { CONFIG_FLAGS, homeWarnings, type OpenedWorkspace, openWorkspace, REPO_FLAGS } from "./shared.ts";
+
+/** Flags for every command that adds a worktree. */
+export const ADD_FLAGS = {
+  branch: { type: "value", valueName: "branch", summary: "Branch to create or check out (default: <name>)" },
+  base: { type: "value", valueName: "ref", summary: "Start the new branch here (default: the default branch)" },
+  existing: { type: "boolean", summary: "Check out a branch that already exists" },
+  track: { type: "boolean", summary: "Set upstream tracking on the new branch when basing on a remote ref" },
+} as const satisfies DocumentedFlags;
+
+/** Throws USAGE_ERROR for flags of a new branch together with `--existing`. */
+export function checkAddFlags({ base, existing, track }: Pick<FlagValues<typeof ADD_FLAGS>, "base" | "existing" | "track">): void {
+  if (existing && base !== undefined) {
+    throw new BenchError("USAGE_ERROR", "You can't use '--base' with '--existing'.", {
+      hint: "An existing branch already has its commits. Leave out one of them.",
+    });
+  }
+  if (existing && track) {
+    throw new BenchError("USAGE_ERROR", "You can't use '--track' with '--existing'.", {
+      hint: "'--track' is only for a new branch. Leave out one of them.",
+    });
+  }
+}
 
 /** Flags for every command that changes worktrees. */
 export const CHANGE_FLAGS = {
@@ -70,14 +93,7 @@ export function lockTarget<T>({ location }: ChangeTarget, { env, cwd }: ChangeIn
   return withRepoLock(resolveStateDir(env, cwd), location.common_dir, work);
 }
 
-export interface HookPlan {
-  phase: HookPhase;
-  skipped: boolean;
-  hooks: PlannedHook[];
-  blockers: BenchError[];
-}
-
-/** Plans a phase. With `--skip-hooks` the hooks are still listed, but nothing about them blocks. */
+/** Plans a phase of the target's hooks. With `--skip-hooks` they are still listed, but nothing about them blocks. */
 export function planPhase(
   { workspace, location, repo }: ChangeTarget,
   { flags }: ChangeInput,
@@ -87,10 +103,7 @@ export function planPhase(
   /** The branch a merge goes into. */
   into?: string,
 ): HookPlan {
-  const values = hookValues(location, repo, registered, worktree, into);
-  const { hooks, errors } = planRepoHooks(workspace, location, repo, phase, values);
-  const skipped = flags["skip-hooks"];
-  return { phase, skipped, hooks, blockers: skipped ? [] : errors };
+  return planRepoPhase(workspace, location, repo, { phase, worktree, registered, skip: flags["skip-hooks"], into });
 }
 
 /** What every `--plan` reports besides the plan itself. */
@@ -140,6 +153,16 @@ export function planFields(style: Style, phases: readonly HookPlan[], blockers: 
             ]),
           ] satisfies Field,
         ]),
+  ];
+}
+
+/** A planned worktree. */
+export function addPlanFields(style: Style, { path, branch, existing, base, base_oid, command }: AddPlan): Field[] {
+  return [
+    ["path", path],
+    ["branch", `${style.accent(branch)} ${style.dim(`(${existing ? "existing" : "new"})`)}`],
+    ...(base === null ? [] : ([["base", `${base} ${base_oid === null ? style.error("(not found)") : style.dim(`(${base_oid})`)}`]] satisfies Field[])),
+    ["commands", [formatArgv(style, command)]],
   ];
 }
 

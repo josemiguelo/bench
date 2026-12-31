@@ -415,12 +415,20 @@ path = "~/code/app"
     ["[home.members.x]", "home.members.x.path: is required"],
     ["[home.members.x]\npath = 'x'", "home.members.x.path: must be an absolute path"],
     ["[home.members.x]\npath = '/x'\nreview_prefix = 'X'", "home.members.x.review_prefix: isn't a field"],
-    ["[home.members.x]\npath = '/x'\nbase_branch = 'y'", "home.members.x.base_branch: isn't a field"],
+    ["[home.members.x]\npath = '/x'\nbase_branch = 1", "home.members.x.base_branch: must be"],
+    ["[home.members.x]\npath = '/x'\ndepends_on = ['y']", "home.members.x.depends_on: isn't a field"],
+    ["[home.members.x]\npath = '/x'\nreview_command = ['y']", "home.members.x.review_command: isn't a field"],
     ["[home.members.x]\npath = '/x'\ntarget_branch = 'y'", "home.members.x.target_branch: isn't a field"],
   ])("rejects %j", (text, expected) => {
     const found = benchIssues(text);
     expect(found).toHaveLength(1);
     expect(found[0]).toStartWith(expected);
+  });
+
+  test("members can set base_branch, also in an extension", () => {
+    expect(bench('[home.members.x]\npath = "/x"\nbase_branch = "origin/next"').value.home?.members).toEqual([
+      { id: "x", path: "/x", base_branch: "origin/next", source: "/app/.bench.toml" },
+    ]);
   });
 
   test("[home] can be empty, or have only members", () => {

@@ -32,7 +32,8 @@ export interface SessionRequest {
   agent?: string;
 }
 
-interface HomeTarget {
+/** The home of a session, seen from its root. */
+export interface HomeTarget {
   session: SessionId;
   location: RepoLocation;
   repo: ResolvedRepo;
@@ -286,7 +287,8 @@ export async function readReadingState(git: Git, { home_repo }: SessionRecord): 
   return { path, branch: branch.ok ? branch.stdout.trim() : null, head_oid, base_oid, moved: head_oid !== base_oid };
 }
 
-async function findHome({ workspace, homes }: SessionContext, { home, topic }: SessionRequest): Promise<HomeTarget> {
+/** Finds and reads the home of a session. Throws HOME_NOT_FOUND when your config doesn't name it. */
+export async function findHome({ workspace, homes }: SessionContext, { home, topic }: Pick<SessionRequest, "home" | "topic">): Promise<HomeTarget> {
   const session = sessionId(home, topic);
   const pointer = homes.find(({ id }) => id === home);
   if (pointer === undefined) {
@@ -299,13 +301,8 @@ async function findHome({ workspace, homes }: SessionContext, { home, topic }: S
   return { session, location, repo: await resolveRepo(workspace, atRoot(location), homes) };
 }
 
-async function planFor(
-  { workspace, stateDir }: SessionContext,
-  request: SessionRequest,
-  { session, location, repo }: HomeTarget,
-  withSpace: boolean,
-): Promise<SessionPlan> {
-  const existing = readSession(stateDir, session);
+/** What has to be true of a home before a session does anything with it. */
+export function checkHome({ session, repo }: HomeTarget): BenchError[] {
   const blockers: BenchError[] = [];
   if (repo.home === undefined) {
     blockers.push(
@@ -316,11 +313,23 @@ async function planFor(
   }
   if (!repo.trusted) {
     blockers.push(
-      new BenchError("CONFIG_ERROR", `bench can't open sessions in '${session.home}', because you don't trust ${repo.path}.`, {
+      new BenchError("CONFIG_ERROR", `bench can't use sessions in '${session.home}', because you don't trust ${repo.path}.`, {
         hint: "Read its .bench.toml. Then add the repo to trusted_roots in your global config.",
       }),
     );
   }
+  return blockers;
+}
+
+async function planFor(
+  { workspace, stateDir }: SessionContext,
+  request: SessionRequest,
+  target: HomeTarget,
+  withSpace: boolean,
+): Promise<SessionPlan> {
+  const { session, location, repo } = target;
+  const existing = readSession(stateDir, session);
+  const blockers = checkHome(target);
   if (repo.protected_refs.includes(session.topic)) {
     blockers.push(
       new BenchError("PROTECTED_REF", `'${session.topic}' is a protected branch of ${repo.path}, so it can't be a topic.`, { hint: "Choose another topic." }),
@@ -416,7 +425,7 @@ function newRecord({ session, home_repo }: SessionPlan): SessionRecord {
   if (default_branch === null || reading_cwd === null || base_oid === null) throw new Error("the plan has no checkout");
   const now = new Date().toISOString();
   const { id, home, topic } = session;
-  return { version: 1, id, home, topic, home_repo: { path, default_branch, reading_cwd, base_oid }, space: null, created_at: now, updated_at: now };
+  return { version: 1, id, home, topic, home_repo: { path, default_branch, reading_cwd, base_oid }, space: null, members: [], created_at: now, updated_at: now };
 }
 
 function saveSpace(stateDir: string, record: SessionRecord, space: SessionSpaceBinding | null): SessionRecord {

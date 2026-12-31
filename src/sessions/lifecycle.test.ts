@@ -82,6 +82,7 @@ describe("open", () => {
       ...FOO,
       home_repo: { path: a.path, default_branch: "main", reading_cwd: cwd, base_oid: git(cwd, "rev-parse", "HEAD") },
       space: { mux: "mock", space_id: "space1", space_name: "hq-a/foo" },
+      members: [],
       created_at: expect.any(String),
       updated_at: expect.any(String),
     });

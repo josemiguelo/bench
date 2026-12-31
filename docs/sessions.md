@@ -19,7 +19,7 @@ bench session list
 bench session close --in hq/search # keep the session
 ```
 
-No session command creates, changes, or removes a worktree or branch: that is what [`bench wt`](worktrees.md) does, and it never needs a multiplexer.
+Only [`add-repo`](#add-a-repo) creates a worktree and branch, for a home session. No session command changes or removes one: that is what [`bench wt`](worktrees.md) does, and it never needs a multiplexer.
 
 ## Choose a multiplexer
 
@@ -145,7 +145,7 @@ Closing a tab ends its terminals.
 
 ## Home sessions
 
-A session has a home and a topic, written `<home>/<topic>`, such as `hq/search`. All sessions of a home read the same checkout: the one of its default branch. bench creates no branch and no worktree for them.
+A session has a home and a topic, written `<home>/<topic>`, such as `hq/search`. All sessions of a home read the same checkout: the one of its default branch. Opening one creates no branch and no worktree. To change something, [add a repo](#add-a-repo).
 
 ```sh
 bench session open search --home hq --plan
@@ -182,11 +182,38 @@ bench never fetches or pulls. If the checkout is behind the default branch of th
 
 **When the multiplexer fails** before the space exists, bench saves no new session.
 
+### Add a repo
+
+```sh
+bench session add-repo app --in hq/search --plan
+bench session add-repo app --in hq/search
+bench session add-repo --self --in hq/search   # the home repo itself
+```
+
+`add-repo` creates a worktree of a [member](config.md#homes) of the home, and saves it in the session. It works like [`bench wt add`](worktrees.md#add-a-worktree): the same `worktree_dir`, `post_add` hooks, and refusals. The worktree is named after the topic.
+
+| Flag | Effect |
+| --- | --- |
+| `--in` | The session. Without it, see [Which session](#which-session) |
+| `--self` | Adds the home repo instead of a member. The session still reads the default checkout |
+| `--branch` | Branch to create. Default: the topic |
+| `--base` | Where the branch starts. Default: the member's `base_branch`, then the repo's default branch |
+| `--existing` | Checks out a branch that exists. Not with `--base` or `--track` |
+| `--track` | Makes the new branch track its base |
+| `--skip-hooks` | Runs no `post_add` hooks |
+
+- A session has each repo once. A second time is a `WORKTREE_EXISTS`.
+- You have to [trust](config.md#trust) the home. The member's own hooks need trust in the member.
+- bench saves the worktree in the session before it runs the hooks. If one fails, the worktree stays, and so does its place in the session.
+- It opens no tab. For one, run `bench session open-tab --space <space> --name app --cwd <worktree>`.
+
+`bench wt remove` removes such a worktree like any other. The session then shows it as missing.
+
 ### Which session
 
-`inspect` takes the first match:
+`inspect` and `add-repo` take the first match:
 
-1. The session you name
+1. The session you name, for `add-repo` with `--in`
 2. `BENCH_SESSION_ID`, if you set it. If it isn't `<home>/<topic>`, that is a `USAGE_ERROR`. If there is no such session, `SESSION_NOT_FOUND`
 3. The session whose space your terminal is in. This needs a [multiplexer](#choose-a-multiplexer) that can tell. More than one is `AMBIGUOUS_SESSION`
 
@@ -194,9 +221,9 @@ Otherwise it is `SESSION_NOT_FOUND`. bench never guesses from the current direct
 
 ### List and inspect
 
-`bench session list` reads only the saved sessions. It needs no multiplexer and no config. `--home` lists those of one home.
+`bench session list` reads only the saved sessions. It needs no multiplexer and no config. `--home` lists those of one home. `REPOS` names the repos you added.
 
-`bench session inspect` shows one session. It compares the home's checkout with the commit the session started from, and says when it moved.
+`bench session inspect` shows one session. It compares the home's checkout with the commit the session started from, and says when it moved. It also shows the worktree of each repo you added: its branch now, and whether it is clean, dirty, or missing.
 
 Both take `--live`, to ask the multiplexer too:
 
@@ -231,7 +258,7 @@ bench replaces a session file in one step, and never changes one it can't read: 
 
 ## Plans
 
-Every command here that opens or closes something takes `--plan`. It names the multiplexer, and only asks it for its list of spaces. When it isn't running, that is a blocker. `open` still shows you the space, layout, and tabs.
+Every command here that opens, adds, or closes something takes `--plan`. For `add-repo`, it shows the git command and hooks. For the others, it names the multiplexer, and only asks it for its list of spaces. When it isn't running, that is a blocker. `open` still shows you the space, layout, and tabs.
 
 ## Connectors
 

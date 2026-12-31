@@ -6,7 +6,7 @@ import { isSafeId, SAFE_ID_RULE } from "../core/names.ts";
 import { describeGitFailure, type Git, type GitResult } from "./exec.ts";
 import { gitRead } from "./read.ts";
 import { type RepoLocation, repoName } from "./repo.ts";
-import { type InventoryRepo, inspectWorktree, type RegisteredWorktree, type Worktree } from "./worktrees.ts";
+import { type InventoryRepo, inspectWorktree, listRegistered, type RegisteredWorktree, type Worktree } from "./worktrees.ts";
 
 // Planning only reads, and finds every reason not to go on. Only runCommand changes a repo.
 
@@ -228,6 +228,20 @@ export async function runCommand(git: Git, command: readonly string[], action: s
   const result = await git(command.slice(1));
   if (result.ok) return undefined;
   return new BenchError("GIT_ERROR", `git couldn't ${action}: ${describeGitFailure(result)}.`);
+}
+
+export interface CreatedWorktree {
+  created: RegisteredWorktree;
+  /** Git can also fail after creating the worktree, for example in its own post-checkout hook. */
+  failure?: BenchError;
+}
+
+/** Creates a planned worktree. Throws when git didn't create it. Check the blockers first. */
+export async function applyAdd(git: Git, repo: Pick<InventoryRepo, "location">, { command, path }: AddPlan): Promise<CreatedWorktree> {
+  const failure = await runCommand(git, command, "create the worktree");
+  const created = (await listRegistered(git, repo)).find((worktree) => worktree.path === path);
+  if (created === undefined) throw failure ?? new BenchError("GIT_ERROR", `git didn't register ${path}.`);
+  return { created, failure };
 }
 
 export function gitCommand({ common_dir }: RepoLocation, ...args: string[]): string[] {

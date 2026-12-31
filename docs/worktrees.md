@@ -10,7 +10,7 @@ bench wt merge <name>             # merge its branch
 bench wt remove <name>            # remove one
 ```
 
-These commands only work with git. To open a worktree in your terminal multiplexer, use [`bench session`](sessions.md).
+These commands only work with git. To open a worktree in your terminal multiplexer, use [`bench session`](sessions.md). To give a home session a worktree, use [`bench session add-repo`](sessions.md#add-a-repo).
 
 `list` and `show` work in any git repo without config: bare repos, normal clones, linked worktrees, and their subdirectories. bench needs git 2.36 or newer.
 

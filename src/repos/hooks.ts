@@ -25,6 +25,34 @@ export function planRepoHooks(
   return planHooks({ phase, hooks, source, trusted }, values);
 }
 
+export interface HookPlan {
+  phase: HookPhase;
+  skipped: boolean;
+  hooks: PlannedHook[];
+  blockers: BenchError[];
+}
+
+export interface PhaseRequest {
+  phase: HookPhase;
+  worktree: Pick<RegisteredWorktree, "handle" | "path" | "branch">;
+  registered: readonly RegisteredWorktree[];
+  /** The hooks are still listed, but nothing about them blocks. */
+  skip: boolean;
+  /** The branch a merge goes into. */
+  into?: string;
+}
+
+/** Plans a phase, with its reasons not to go on. */
+export function planPhase(
+  workspace: Workspace,
+  location: RepoLocation,
+  repo: ResolvedRepo,
+  { phase, worktree, registered, skip, into }: PhaseRequest,
+): HookPlan {
+  const { hooks, errors } = planRepoHooks(workspace, location, repo, phase, hookValues(location, repo, registered, worktree, into));
+  return { phase, skipped: skip, hooks, blockers: skip ? [] : errors };
+}
+
 /** Values for the placeholders in hooks. `target` is the worktree that is added, removed, or merged. */
 export function hookValues(
   location: RepoLocation,

@@ -22,7 +22,8 @@ import {
 } from "../../sessions/lifecycle.ts";
 import { readSessionId, requireSession, resolveSession, type ResolvedSession } from "../../sessions/resolve.ts";
 import { listSessions, requireSessions, sessionPath } from "../../sessions/store.ts";
-import { type PublicSession, type SessionRecord, toPublicSession } from "../../sessions/types.ts";
+import { type AddedMember, addMember, type MemberPlan, type MemberRequest, type MemberState, type MemberTarget, openMember, planMember, readMemberStates } from "../../sessions/members.ts";
+import { type PublicSession, type SessionMember, type SessionRecord, toPublicSession } from "../../sessions/types.ts";
 import type { FlagValues } from "../args.ts";
 import { type CommandInput, type CommandResult, defineCommand } from "../command.ts";
 import { type Field, formatBlock, formatNotes, formatOutcome, formatTable } from "../format.ts";
@@ -30,8 +31,8 @@ import type { DocumentedFlags } from "../help.ts";
 import type { Style } from "../style.ts";
 import { chooseMux, describeLayout, describeSpacePlan, type LAYOUT_FLAGS, MUX_FLAGS, spacePlanFields } from "./session-shared.ts";
 import { CONFIG_FLAGS, homeWarnings, openGlobalConfig, openWorkspace, type REPO_FLAGS } from "./shared.ts";
-import { withoutRepeats } from "./wt.ts";
-import { describeBlockers, planFields } from "./wt-shared.ts";
+import { summarize, withoutRepeats } from "./wt.ts";
+import { ADD_FLAGS, addPlanFields, CHANGE_FLAGS, checkAddFlags, describeBlockers, describePlan as describeChange, planFields, resultField } from "./wt-shared.ts";
 
 // The sessions of a home. bench keeps a record of these, unlike of other spaces.
 
@@ -261,9 +262,13 @@ function unknownSpaces({ message }: BenchError): string {
 
 function formatSessions(style: Style, sessions: readonly (PublicSession & Partial<SpaceStatus>)[]): string {
   return formatTable([
-    ["SESSION", "UPDATED", "SPACE"].map((title) => style.section(title)),
-    ...sessions.map((session) => [style.accent(session.id), style.dim(session.updated_at), formatSpace(style, session.space, session)]),
+    ["SESSION", "UPDATED", "REPOS", "SPACE"].map((title) => style.section(title)),
+    ...sessions.map((session) => [style.accent(session.id), style.dim(session.updated_at), formatRepos(style, session), formatSpace(style, session.space, session)]),
   ]);
+}
+
+function formatRepos(style: Style, { members }: Pick<PublicSession, "members">): string {
+  return members.length === 0 ? style.dim("-") : members.map(({ id }) => id).join(", ");
 }
 
 function formatUntracked(style: Style, spaces: readonly MuxSpace[] | null): string[] {
@@ -291,13 +296,14 @@ export const sessionInspect = defineCommand({
     const mux = flags.live ? chooseMux(input, openGlobalConfig(input)) : undefined;
     const resolved = await resolveSession({ stateDir, env, explicit: args["home/topic"], connect: () => mux ?? configuredMux(input) });
     const { record, source } = resolved;
-    const reading = await readReadingState(createGit(env), record);
+    const git = createGit(env);
+    const [reading, member_states] = await Promise.all([readReadingState(git, record), readMemberStates(git, record)]);
     const live = mux && (await readLiveSpaces(mux));
     const status = live && spaceStatus(record, live);
     const state_path = sessionPath(stateDir, record);
     return {
-      data: { session: toPublicSession(record), source, state_path, reading, ...(live && { mux: live.mux, ...status }) },
-      human: formatSession(style, resolved, reading, state_path, status),
+      data: { session: toPublicSession(record), source, state_path, reading, member_states, ...(live && { mux: live.mux, ...status }) },
+      human: formatSession(style, resolved, reading, member_states, state_path, status),
       warnings: live !== undefined && "error" in live ? [unknownSpaces(live.error)] : [],
     };
   },
@@ -317,6 +323,7 @@ function formatSession(
   style: Style,
   { record, source }: ResolvedSession,
   { branch, head_oid, moved, reason }: ReadingState,
+  members: readonly MemberState[],
   state_path: string,
   status: SpaceStatus | undefined,
 ): string {
@@ -332,10 +339,88 @@ function formatSession(
     ["reads", home_repo.reading_cwd],
     ["base", home_repo.base_oid],
     ["now", now],
+    ["members", record.members.map((member, index) => formatMember(style, member, members[index]!))],
     ["space", formatSpace(style, record.space, status)],
     ["state file", state_path],
     ["created", record.created_at],
     ["updated", record.updated_at],
+  ]);
+}
+
+function formatMember(style: Style, { id, self, worktree_path }: SessionMember, state: MemberState): string {
+  const branch = state.branch ?? (state.head_oid === null ? "branch unknown" : "detached");
+  const status = {
+    clean: () => style.ok("clean"),
+    dirty: () => style.warn("dirty"),
+    unknown: () => style.warn(state.exists ? `unknown: ${state.status === "unknown" ? state.status_reason : ""}` : "missing"),
+  }[state.status]();
+  return `${style.accent(id)}${self ? ` ${style.dim("(self)")}` : ""}: ${branch} ${formatNotes(style, [status])} ${worktree_path}`;
+}
+
+export const sessionAddRepo = defineCommand({
+  flags: {
+    in: { type: "value", valueName: "home/topic", summary: "Session to add to (default: BENCH_SESSION_ID, then the one this terminal is in)" },
+    self: { type: "boolean", summary: "Add a worktree of the home repo itself" },
+    ...ADD_FLAGS,
+    branch: { ...ADD_FLAGS.branch, summary: "Branch to create or check out (default: the topic)" },
+    base: { ...ADD_FLAGS.base, summary: "Start the new branch here (default: the member's base_branch, then the default branch)" },
+    "skip-hooks": CHANGE_FLAGS["skip-hooks"],
+    plan: CHANGE_FLAGS.plan,
+    ...MUX_FLAGS,
+    ...CONFIG_FLAGS,
+  },
+  args: [{ name: "member", required: false }],
+  async run(input): Promise<CommandResult> {
+    const { flags, args, env, cwd, style } = input;
+    if (flags.self && args.member !== undefined) throw exclusive("--self", `the member '${args.member}'`);
+    if (!flags.self && args.member === undefined) {
+      throw new BenchError("USAGE_ERROR", "bench needs a member to add.", { hint: "Name a member of the home, or pass '--self' for the home repo itself." });
+    }
+    checkAddFlags(flags);
+    const workspace = await openWorkspace(input);
+    const stateDir = resolveStateDir(env, cwd);
+    const { record } = await resolveSession({ stateDir, env, explicit: flags.in, connect: () => configuredMux(input) });
+    const { branch, base, existing, track } = flags;
+    const request: MemberRequest = { member: args.member, branch, base, existing, track, skip_hooks: flags["skip-hooks"] };
+    const target = await openMember({ workspace, homes: workspace.homes, stateDir }, record, request);
+    const warnings = [...homeWarnings(workspace.homes), ...target.repo.warnings];
+
+    if (flags.plan) return { ...describeMemberPlan(style, target, await planMember(record, target, request)), warnings: withoutRepeats(warnings) };
+    const added = await addMember(stateDir, target, request, env);
+    return {
+      data: {
+        session: toPublicSession(added.record),
+        state_path: sessionPath(stateDir, record),
+        repo: summarize(target.repo),
+        member: added.member,
+        worktree: added.worktree,
+        hooks: added.hooks,
+      },
+      human: describeAdded(style, added),
+      error: added.error,
+      warnings: withoutRepeats([...warnings, ...added.warnings]),
+    };
+  },
+});
+
+function describeMemberPlan(style: Style, { session, repo, id, self }: MemberTarget, { plan, hooks, blockers }: MemberPlan): CommandResult {
+  const { blockers: _, command, ...worktree } = plan;
+  return {
+    data: { plan: true, session, repo: summarize(repo), member: { id, self }, worktree, commands: [command], ...describeChange([hooks], blockers) },
+    human: formatBlock(style, `${style.section("Plan:")} add '${style.accent(id)}' to session '${style.accent(session.id)}'`, [
+      ["repo", repo.path],
+      ...addPlanFields(style, plan),
+      ...planFields(style, [hooks], blockers),
+    ]),
+  };
+}
+
+function describeAdded(style: Style, { record, member, hooks }: AddedMember): string {
+  const { id, worktree_path, branch, base } = member;
+  return formatBlock(style, formatOutcome(style, true, `Added '${style.accent(id)}' to session '${style.accent(record.id)}'`), [
+    ["path", worktree_path],
+    ["branch", style.accent(branch) + (base === null ? "" : ` ${style.dim(`(new, from ${base})`)}`)],
+    ...resultField(style, "post_add", hooks),
   ]);
 }
 

@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import pkg from "../package.json" with { type: "json" };
 import { COMMANDS } from "./cli/commands/index.ts";
 import { COMMAND_GROUPS } from "./cli/help.ts";
 import type { Env } from "./core/env.ts";
-import { lockPath, withRepoLock } from "./core/lock.ts";
+import { lockPath, sessionLockPath, withRepoLock, withSessionLock } from "./core/lock.ts";
 import { BenchError, toBenchError } from "./core/errors.ts";
 import { runCli } from "./main.ts";
 import { sessionPath } from "./sessions/store.ts";
@@ -107,7 +107,7 @@ describe("help and version", () => {
     expect(COMMAND_GROUPS.map((group) => [group.name, Object.keys(group.commands)])).toEqual([
       ["config", ["show", "validate"]],
       ["wt", ["list", "show", "add", "merge", "remove"]],
-      ["session", ["list", "inspect", "open", "close", "open-tab", "close-tab"]],
+      ["session", ["list", "inspect", "open", "add-repo", "close", "open-tab", "close-tab"]],
     ]);
   });
 
@@ -173,7 +173,7 @@ describe("--json", () => {
     [["session", "close", "--bogus", "--json"], "session close", "UNKNOWN_FLAG", 2],
     [["wt", "--json"], "wt", "USAGE_ERROR", 2],
     [["--help=yes", "--json"], "bench", "UNEXPECTED_FLAG_VALUE", 2],
-    [["session", "add-repo", "--json"], "session", "UNKNOWN_COMMAND", 2],
+    [["session", "handoff", "--json"], "session", "UNKNOWN_COMMAND", 2],
   ])("reports %j on stdout and keeps the exit code", async (argv, command, code, expectedExit) => {
     const { exitCode, stdout, stderr } = await run(...argv);
     expect(exitCode).toBe(expectedExit);
@@ -213,7 +213,7 @@ describe("errors", () => {
   });
 
   test.each([
-    ...["add-repo", "handoff", "repair", "finish", "drop"].map((command) => ["session", command]),
+    ...["handoff", "repair", "finish", "drop"].map((command) => ["session", command]),
     ["agent"],
     ["agent", "swap"],
     ["agent", "permissions"],
@@ -2175,6 +2175,7 @@ tabs = [{ name = "agent", role = "agent" }]
         ...{ id: "hq/foo", home: "hq", topic: "foo" },
         home_repo: { path: repo.path, default_branch: "main", reading_cwd: cwd, base_oid: git(cwd, "rev-parse", "HEAD") },
         space: { mux: "herdr", space_id: "sp1", space_name: "hq/foo" },
+        members: [],
         created_at: expect.any(String),
         updated_at: expect.any(String),
       },
@@ -2195,7 +2196,7 @@ tabs = [{ name = "agent", role = "agent" }]
   shown:      yes
 `);
     expect((await runIn(scratch, env, "session", "list")).stdout).toBe(
-      `SESSION  UPDATED                   SPACE\nhq/foo   ${session.updated_at}  hq/foo (herdr)\n`,
+      `SESSION  UPDATED                   REPOS  SPACE\nhq/foo   ${session.updated_at}  -      hq/foo (herdr)\n`,
     );
     const inspected = await runIn(scratch, env, "session", "inspect", "hq/foo", "--live");
     expect(inspected.stdout).toContain(`  now:        ${session.home_repo.base_oid} (on main, same as base)\n`);
@@ -2349,6 +2350,7 @@ tabs = [{ name = "agent", role = "agent" }]
       source: "BENCH_SESSION_ID",
       state_path: path("foo"),
       reading: { path: repo.worktree("main"), branch: "main", head_oid: base_oid, base_oid, moved: false },
+      member_states: [],
     });
     expect((await callWith({ HC_TERMINAL_ID: "t1" }, "inspect")).data).toMatchObject({ source: "terminal", session: { id: "hq/foo" } });
     for (const env of [off, { HC_TERMINAL_ID: "t99" }, { ...off, HC_TERMINAL_ID: "t1" }]) {
@@ -2416,6 +2418,261 @@ tabs = [{ name = "agent", role = "agent" }]
       expect((await runIn(scratch, colored, "session", ...argv, "--json")).stdout).not.toContain(escape);
       expect((await runIn(scratch, colored, "session", ...argv)).stdout).toContain(escape);
     }
+  });
+});
+
+describe("session add-repo", () => {
+  let count = 0;
+  /** A trusted home `hq` with the member `app`, and a session `hq/fix`. */
+  const setUp = async ({ member = "", bench = "", global = 'worktree_dir = "all_worktrees"', trust = true } = {}) => {
+    const dir = join(scratch, `add-repo-${++count}`);
+    const app = new RepoFixture(join(dir, "app"));
+    if (bench !== "") {
+      writeFiles(app.worktree("main"), { ".bench.toml": bench });
+      git(app.worktree("main"), "add", ".");
+      git(app.worktree("main"), "commit", "--quiet", "-m", "bench");
+    }
+    const home = createHome(join(dir, "hq"), `[home.members.app]\npath = "${app.path}"\n${member}`);
+    const config = writeConfig(`add-repo-${count}-config`, { "config.toml": `trusted_roots = ["${home.path}"${trust ? `, "${app.path}"` : ""}]\n${global}\n[homes]\nhq = "${home.path}"\n` });
+    const state = join(dir, "state");
+    const env = { ...ENV, BENCH_CONFIG_DIR: config, BENCH_STATE_DIR: state };
+    const callWith = async (more: Env, ...argv: string[]) => {
+      const { exitCode, stdout } = await runIn(scratch, { ...env, ...more }, "session", ...argv, "--json");
+      return { exitCode, ...JSON.parse(stdout) };
+    };
+    const call = (...argv: string[]) => callWith({}, ...argv);
+    const add = (...argv: string[]) => call("add-repo", "--in", "hq/fix", ...argv);
+    const saved = () => JSON.parse(readFileSync(sessionPath(state, { home: "hq", topic: "fix" }), "utf8"));
+    const text = async (...argv: string[]) => (await runIn(scratch, env, "session", ...argv)).stdout;
+    expect((await call("open", "fix", "--home", "hq", "--no-mux-space")).ok).toBe(true);
+    return { dir, app, home, config, state, env, call, callWith, add, saved, text, path: app.worktree("fix") };
+  };
+
+  test("adds a member's worktree, and saves it in the session", async () => {
+    const { app, state, add, saved, text, call, path } = await setUp();
+    const base_oid = git(app.path, "rev-parse", "main");
+    const before = [snapshot(app.path), snapshot(state)];
+    const planned = await add("app", "--plan");
+    expect(planned.exitCode).toBe(0);
+    expect(planned.data).toEqual({
+      plan: true,
+      session: { id: "hq/fix", home: "hq", topic: "fix" },
+      repo: expect.objectContaining({ name: "app", path: app.path }),
+      member: { id: "app", self: false },
+      worktree: { handle: "fix", path, branch: "fix", existing: false, base: "main", base_oid },
+      commands: [["git", "-C", app.path, "worktree", "add", "--no-track", "-b", "fix", path, "main"]],
+      hooks: [],
+      skip_hooks: false,
+      can_proceed: true,
+      blockers: [],
+    });
+    expect([snapshot(app.path), snapshot(state)]).toEqual(before);
+
+    const added = await add("app");
+    const member = {
+      ...{ id: "app", self: false, repo_path: app.path, handle: "fix", worktree_path: path, branch: "fix" },
+      ...{ base: "main", base_oid, created: true, added_at: expect.any(String) },
+    };
+    expect(added).toMatchObject({ exitCode: 0, ok: true, data: { member, worktree: { path, branch: "fix", status: "clean" }, hooks: [], session: { members: [member] } } });
+    expect(saved()).toEqual({ version: 1, ...added.data.session });
+    expect(readdirSync(join(state, "locks"))).toEqual([]);
+
+    expect(await text("list")).toMatch(/REPOS +SPACE\nhq\/fix .* app +none\n/);
+    expect(await text("inspect", "hq/fix")).toContain(`  members:\n    app: fix (clean) ${path}\n`);
+    expect((await call("inspect", "hq/fix")).data.member_states).toEqual([{ id: "app", exists: true, branch: "fix", head_oid: base_oid, status: "clean" }]);
+  });
+
+  test("--self adds the home itself, and leaves what the session reads alone", async () => {
+    const { home, add, saved, text } = await setUp();
+    const { home_repo } = saved();
+    const path = home.worktree("fix");
+    expect((await add("--self", "--plan")).data).toMatchObject({ member: { id: "hq", self: true }, worktree: { path, base: "main" }, can_proceed: true });
+    expect((await add("--self", "--branch", "work/fix")).data.member).toMatchObject({ id: "hq", self: true, repo_path: home.path, worktree_path: path, branch: "work/fix" });
+    expect(saved().home_repo).toEqual(home_repo);
+    expect(saved().home_repo.reading_cwd).toBe(home.worktree("main"));
+    expect((await add("app")).ok).toBe(true);
+    expect(saved().members.map(({ id }: { id: string }) => id)).toEqual(["hq", "app"]);
+    expect(await text("list")).toContain("hq, app");
+    expect(await text("inspect", "hq/fix")).toContain(`    hq (self): work/fix (clean) ${path}\n`);
+    expect((await add("--self")).error.code).toBe("WORKTREE_EXISTS");
+  });
+
+  test("starts at the member's base_branch, unless --base or --existing says otherwise", async () => {
+    const { app, add, config, env } = await setUp({ member: 'base_branch = "next"\n' });
+    expect((await add("app", "--plan")).data.blockers).toMatchObject([{ code: "BRANCH_NOT_FOUND" }]);
+    app.add("next", "main");
+    const next = app.commit("next", "next.txt");
+    expect((await add("app", "--plan")).data.worktree).toMatchObject({ base: "next", base_oid: next });
+    expect((await add("app", "--base", "main", "--plan")).data.worktree.base).toBe("main");
+    git(app.path, "branch", "ready", "main");
+    expect((await add("app", "--existing", "--branch", "ready", "--plan")).data.worktree).toMatchObject({ existing: true, base: null });
+    expect((await add("app")).data.member).toMatchObject({ base: "next", base_oid: next });
+    expect((await runIn(scratch, env, "config", "show", "--config-dir", config)).stdout).toContain("app, base_branch next (from");
+  });
+
+  test("--existing checks out a branch, which has no base", async () => {
+    const { app, add } = await setUp();
+    expect((await add("app", "--existing")).error.code).toBe("BRANCH_NOT_FOUND");
+    git(app.path, "branch", "ready", "main");
+    expect((await add("app", "--existing", "--branch", "ready")).data.member).toMatchObject({ handle: "fix", branch: "ready", base: null, base_oid: null, created: true });
+  });
+
+  test("--track sets the upstream", async () => {
+    const { app, add } = await setUp({ member: 'base_branch = "origin/main"\n' });
+    git(app.path, "remote", "add", "origin", app.path);
+    git(app.path, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+    app.setOrigin("main", git(app.path, "rev-parse", "main"));
+    expect((await add("app", "--track")).data.member.base).toBe("origin/main");
+    expect(git(app.path, "rev-parse", "--abbrev-ref", "fix@{upstream}")).toBe("origin/main");
+  });
+
+  test("finds the session by --in, BENCH_SESSION_ID, or the terminal", async () => {
+    const { dir, callWith, call } = await setUp();
+    const fake = new FakeHerdr(join(dir, "herdr"));
+    const mux = { ...fake.env, BENCH_MUX: "herdr" };
+    expect((await callWith(mux, "open", "live", "--home", "hq")).ok).toBe(true);
+    const changes = fake.changes.length;
+    const target = async (env: Env, ...argv: string[]) => (await callWith(env, "add-repo", "app", "--plan", ...argv)).data?.session.id;
+    expect(await target({ ...mux, HC_TERMINAL_ID: "t1" })).toBe("hq/live");
+    expect(await target({ ...fake.env, HC_TERMINAL_ID: "t1" }, "--mux", "herdr")).toBe("hq/live");
+    expect(await target({ ...mux, HC_TERMINAL_ID: "t1", BENCH_SESSION_ID: "hq/fix" })).toBe("hq/fix");
+    expect(await target({ BENCH_SESSION_ID: "hq/fix" }, "--in", "hq/live")).toBe("hq/live");
+    expect((await call("add-repo", "app")).error.code).toBe("SESSION_NOT_FOUND");
+    expect((await callWith({ ...mux, HC_TERMINAL_ID: "t1" }, "add-repo", "app")).ok).toBe(true);
+    // It never opens a tab.
+    expect(fake.changes).toHaveLength(changes);
+  });
+
+  test("works in a normal clone, outside its working tree", async () => {
+    const { dir, env, add, home, config } = await setUp();
+    const clone = join(dir, "clone");
+    git(dir, "clone", "--quiet", "--branch", "main", join(dir, "app"), clone);
+    writeFiles(config, { "config.local.toml": `[home_extensions.hq.members.clone]\npath = "${clone}"\n[repos.clone]\npath = "${clone}"\nworktree_dir = "../{{repo}}-worktrees"\n` });
+    const path = join(dir, "clone-worktrees", "fix");
+    expect((await add("clone")).data.member).toMatchObject({ id: "clone", repo_path: clone, worktree_path: path });
+    expect(git(clone, "status", "--porcelain")).toBe("");
+    expect((await runIn(scratch, env, "wt", "list", "--repo", "clone")).stdout).toContain(path);
+    expect(existsSync(home.worktree("fix"))).toBe(false);
+  });
+
+  test("shows a member that is dirty, moved to another branch, or gone", async () => {
+    const { app, add, call, text, path } = await setUp();
+    await add("app");
+    const state = async () => (await call("inspect", "hq/fix")).data.member_states[0];
+    writeFiles(path, { "new.txt": "" });
+    expect(await state()).toMatchObject({ exists: true, status: "dirty" });
+    git(path, "switch", "--quiet", "-c", "other");
+    expect(await text("inspect", "hq/fix")).toContain(`    app: other (dirty) ${path}\n`);
+    rmSync(path, { recursive: true });
+    expect(await state()).toMatchObject({ exists: false, branch: "other", status: "unknown", status_reason: "the directory is missing" });
+    expect(await text("inspect", "hq/fix")).toContain(`    app: other (missing) ${path}\n`);
+    git(app.path, "worktree", "prune");
+    expect(await state()).toEqual({ id: "app", exists: false, branch: null, head_oid: null, status: "unknown", status_reason: "the worktree is gone" });
+    rmSync(app.path, { recursive: true });
+    expect(await state()).toMatchObject({ id: "app", exists: false, status: "unknown" });
+  });
+
+  test("refuses what doesn't say which repo, or contradicts itself", async () => {
+    const { add, call, saved, app } = await setUp();
+    const before = snapshot(app.path);
+    for (const argv of [[], ["app", "--self"], ["app", "--existing", "--base", "main"], ["app", "--existing", "--track"], ["app", "--branch", "a..b"]]) {
+      for (const plan of [[], ["--plan"]]) expect(await add(...argv, ...plan)).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    }
+    expect(await add("nope")).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR", hint: expect.stringContaining("Known members: app.") } });
+    expect((await call("add-repo", "app", "--in", "hq/gone")).error.code).toBe("SESSION_NOT_FOUND");
+    expect(snapshot(app.path)).toEqual(before);
+    expect(saved().members).toEqual([]);
+  });
+
+  test("a repo is in a session once, whatever its name", async () => {
+    const { app, add, config, path, saved } = await setUp();
+    await add("app");
+    writeFiles(config, { "config.local.toml": `[home_extensions.hq.members.twin]\npath = "${app.path}"\n` });
+    const message = `Session 'hq/fix' already has 'app' at ${path}.`;
+    for (const name of ["app", "twin"]) {
+      expect(await add(name)).toMatchObject({ exitCode: 1, error: { code: "WORKTREE_EXISTS", message } });
+      expect((await add(name, "--plan")).data).toMatchObject({ can_proceed: false, blockers: [{ code: "WORKTREE_EXISTS", message }, {}, {}] });
+    }
+    expect(saved().members).toHaveLength(1);
+  });
+
+  test("needs a worktree_dir, a trusted home, and the home the session was opened in", async () => {
+    expect((await (await setUp({ global: "" })).add("app")).error).toMatchObject({ code: "CONFIG_ERROR", message: expect.stringContaining("worktree_dir") });
+
+    const { app, home, config, add, saved, dir } = await setUp();
+    const write = (trusted: string, hq: string) => writeFiles(config, { "config.toml": `trusted_roots = ["${trusted}"]\nworktree_dir = "all_worktrees"\n[homes]\nhq = "${hq}"\n` });
+    write(app.path, home.path);
+    expect(await add("app")).toMatchObject({ exitCode: 1, error: { code: "CONFIG_ERROR", hint: expect.stringContaining("trusted_roots") } });
+    expect((await add("app", "--plan")).data).toMatchObject({ can_proceed: false, blockers: [{ code: "CONFIG_ERROR" }] });
+    const other = createHome(join(dir, "other"), `[home.members.app]\npath = "${app.path}"\n`);
+    write(dir, other.path);
+    expect((await add("app")).error.code).toBe("STATE_ERROR");
+    writeFiles(config, { "config.toml": 'worktree_dir = "all_worktrees"\n' });
+    expect((await add("app")).error.code).toBe("HOME_NOT_FOUND");
+    expect(saved().members).toEqual([]);
+    expect(existsSync(app.worktree("fix"))).toBe(false);
+  });
+
+  const hook = (script: string) => `[[hooks.post_add]]\nname = "check"\nargv = ["sh", "-c", ${JSON.stringify(script)}]\nfail_closed = true\n`;
+
+  test("hooks run once the session knows the worktree, and a failure keeps it", async () => {
+    const { state, add, saved, path } = await setUp({ bench: hook("cp -R $BENCH_STATE_DIR/sessions seen; echo no; exit 3") });
+    const failed = await add("app");
+    expect(failed).toMatchObject({
+      exitCode: 1,
+      ok: false,
+      error: { code: "HOOK_FAILED" },
+      data: { member: { id: "app", worktree_path: path }, hooks: [{ name: "check", status: "failed", exit_code: 3 }] },
+    });
+    expect(saved().members).toEqual([failed.data.member]);
+    const file = sessionPath(state, { home: "hq", topic: "fix" }).split("/").at(-1)!;
+    expect(JSON.parse(readFileSync(join(path, "seen", "hq", file), "utf8")).members).toHaveLength(1);
+    expect(readdirSync(join(state, "locks"))).toEqual([]);
+  });
+
+  test("--skip-hooks runs none", async () => {
+    const { add } = await setUp({ bench: hook("exit 3") });
+    expect((await add("app", "--skip-hooks", "--plan")).data).toMatchObject({ skip_hooks: true, hooks: [{ name: "check" }], can_proceed: true });
+    expect(await add("app", "--skip-hooks")).toMatchObject({ ok: true, data: { hooks: [] } });
+  });
+
+  test("an untrusted hook stops it before anything is created", async () => {
+    const { add, saved, path } = await setUp({ bench: hook("true"), trust: false });
+    expect((await add("app")).error.code).toBe("UNTRUSTED_HOOK");
+    expect((await add("app", "--plan")).data).toMatchObject({ can_proceed: false, blockers: [{ code: "UNTRUSTED_HOOK" }] });
+    expect(existsSync(path)).toBe(false);
+    expect(saved().members).toEqual([]);
+  });
+
+  test("a failing git hook keeps the member too", async () => {
+    const { app, add, saved } = await setUp();
+    const file = join(app.path, "hooks", "post-checkout");
+    writeFiles(app.path, { "hooks/post-checkout": "#!/bin/sh\nexit 4\n" });
+    chmodSync(file, 0o755);
+    expect(await add("app")).toMatchObject({ exitCode: 1, error: { code: "GIT_ERROR" }, data: { member: { id: "app" }, hooks: [] } });
+    expect(saved().members).toHaveLength(1);
+  });
+
+  test("locks the session first, then the repo", async () => {
+    const { app, state, add, path } = await setUp();
+    const session = { home: "hq", topic: "fix" };
+    await withSessionLock(state, session, async () => {
+      expect(await add("app")).toMatchObject({ error: { code: "LOCKED", message: expect.stringContaining("this session") } });
+    });
+    await withRepoLock(state, app.path, async () => {
+      expect(await add("app")).toMatchObject({ error: { code: "LOCKED", message: expect.stringContaining("this repo") } });
+      expect(existsSync(sessionLockPath(state, session))).toBe(false);
+    });
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test("two members at once never lose each other", async () => {
+    const { add, saved } = await setUp();
+    const results = await Promise.all([add("app"), add("--self")]);
+    const ok = results.filter(({ ok }) => ok);
+    expect(ok.length).toBeGreaterThan(0);
+    for (const { error } of results.filter(({ ok }) => !ok)) expect(error.code).toBe("LOCKED");
+    expect(saved().members).toHaveLength(ok.length);
   });
 });
 

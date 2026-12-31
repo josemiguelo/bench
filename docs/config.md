@@ -259,6 +259,7 @@ path = "~/code/app"
 [home.members.lib]
 path = "~/code/lib"
 protected_refs = ["release"]
+base_branch = "develop"
 ```
 
 | Field | Type | Default | Meaning |
@@ -271,6 +272,7 @@ Each member:
 | --- | --- | --- | --- |
 | `path` | path | required | Path of the member's root. See [Paths of repos](#paths-of-repos) |
 | `protected_refs` | list of strings | `[]` | Branches to protect, on top of the repo's own |
+| `base_branch` | string | the repo's default branch | Where [`bench session add-repo`](sessions.md#add-a-repo) starts a new branch. Any ref works, such as `origin/develop` |
 
 List your homes in the global config, so bench can find them and their members by name from anywhere:
 

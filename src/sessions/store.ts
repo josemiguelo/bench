@@ -174,6 +174,8 @@ type Checks = Record<string, Check>;
 const isText: Check = (value) => typeof value === "string" && value !== "";
 const isPath: Check = (value) => typeof value === "string" && isAbsolute(value);
 const isTime: Check = (value) => typeof value === "string" && !Number.isNaN(Date.parse(value));
+const isBoolean: Check = (value) => typeof value === "boolean";
+const isTextOrNull: Check = (value) => value === null || isText(value);
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -186,8 +188,21 @@ const RECORD: Checks = {
   topic: isText,
   home_repo: isObject,
   space: (value) => value === null || isObject(value),
+  members: Array.isArray,
   created_at: isTime,
   updated_at: isTime,
+};
+const MEMBER: Checks = {
+  id: isText,
+  self: isBoolean,
+  repo_path: isPath,
+  handle: isText,
+  worktree_path: isPath,
+  branch: isText,
+  base: isTextOrNull,
+  base_oid: isTextOrNull,
+  created: isBoolean,
+  added_at: isTime,
 };
 
 /** The first thing wrong with a record, in words that follow the path. */
@@ -197,10 +212,26 @@ function findProblem(value: unknown): string | undefined {
   const problem =
     checkFields(value, RECORD) ??
     checkFields(value.home_repo as Record<string, unknown>, HOME_REPO, "home_repo.") ??
-    (value.space === null ? undefined : checkFields(value.space as Record<string, unknown>, SPACE, "space."));
+    (value.space === null ? undefined : checkFields(value.space as Record<string, unknown>, SPACE, "space.")) ??
+    checkMembers(value.members as unknown[]);
   if (problem !== undefined) return problem;
   const id = parseSessionId(value.id as string);
   return id !== undefined && id.home === value.home && id.topic === value.topic ? undefined : "'id' doesn't match 'home' and 'topic'";
+}
+
+function checkMembers(members: readonly unknown[]): string | undefined {
+  const seen = { id: new Set<unknown>(), repo_path: new Set<unknown>() };
+  for (const [index, member] of members.entries()) {
+    const name = `members[${index}]`;
+    if (!isObject(member)) return `'${name}' isn't a JSON object`;
+    const problem = checkFields(member, MEMBER, `${name}.`);
+    if (problem !== undefined) return problem;
+    for (const field of ["id", "repo_path"] as const) {
+      if (seen[field].has(member[field])) return `'${name}.${field}' is there twice`;
+      seen[field].add(member[field]);
+    }
+  }
+  return undefined;
 }
 
 function checkFields(value: Record<string, unknown>, checks: Checks, prefix = ""): string | undefined {

@@ -54,6 +54,8 @@ export interface MemberConfig {
   id: string;
   /** Canonical path of the member's repo. */
   path: string;
+  /** Where new branches for a session start, instead of at the default branch. */
+  base_branch?: string;
   protected_refs?: string[];
   /** The files that protect each ref. Present together with protected_refs. */
   protected_ref_origins?: Record<string, string[]>;
@@ -284,12 +286,13 @@ function parseMembers(reader: TableReader, { source, home }: FileContext): Membe
     if (member === undefined) return [];
     member.require("path");
     const path = member.absolutePath("path", home);
+    const base_branch = member.string("base_branch");
     const protected_refs = member.strings("protected_refs");
     const protected_ref_origins = protected_refs && Object.fromEntries(protected_refs.map((ref) => [ref, [source]]));
     member.rejectUnknown();
     if (!validName || path === undefined) return [];
     return [
-      defined({ id, path: canonicalPath(path), protected_refs, protected_ref_origins, source }),
+      defined({ id, path: canonicalPath(path), base_branch, protected_refs, protected_ref_origins, source }),
     ];
   });
 }

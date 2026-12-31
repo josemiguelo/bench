@@ -4,6 +4,7 @@ import { advanceTarget, type MergePlan, planMerge, rebaseSource } from "../../gi
 import { listRegistered } from "../../git/worktrees.ts";
 import { type CommandResult, defineCommand } from "../command.ts";
 import { type Field, formatArgv, formatBlock, formatOutcome, plural } from "../format.ts";
+import type { HookPlan } from "../../repos/hooks.ts";
 import type { Style } from "../style.ts";
 import { summarize, withoutRepeats } from "./wt.ts";
 import {
@@ -12,7 +13,6 @@ import {
   describePlan,
   findPath,
   findTarget,
-  type HookPlan,
   lockTarget,
   openTarget,
   planFields,
