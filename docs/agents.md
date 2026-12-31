@@ -96,6 +96,7 @@ The session keeps the conversation of every agent it had. When you swap back, th
 
 - bench doesn't stop the agent you had. Quit it first, then swap in a shell of the session's space.
 - bench waits for the agent, passes signals on to it, and exits with its exit code. For an agent that a signal ended, that is 128 plus the signal's number. bench holds no lock meanwhile.
+- The agent gets the session's [permissions](#permissions), as when you open the session.
 - If the agent can't start, that is an `AGENT_ERROR`, and the session keeps the agent it had.
 - The agent needs the terminal, so `--json` only works together with `--plan`.
 
@@ -109,7 +110,7 @@ mkdir -p "$(dirname "$file")"
 echo "Search works. Next: the empty state." > "$file"
 ```
 
-bench never writes it, and creates no directory for it. Ask your agent to write it before you swap. If the file has any text, `swap` starts the new agent with this prompt:
+bench never writes it. It only creates the directory when it launches an agent. Ask your agent to write it before you swap. If the file has any text, `swap` starts the new agent with this prompt:
 
 ```text
 Read the handoff checkpoint at <path> and continue the session.
@@ -118,6 +119,48 @@ Read the handoff checkpoint at <path> and continue the session.
 An agent of your own takes no prompt, so bench prints a warning with the path instead. `session open` doesn't use the handoff.
 
 The file stays until you clear it, so every later swap passes it on again. [`bench session handoff`](sessions.md#show-or-clear-a-handoff) shows and clears it. Dropping or finishing the session deletes it.
+
+## Permissions
+
+All sessions of a home read the same checkout, so an agent that changes it changes it for every session. Whenever bench launches an agent in a home session, it passes rules along that prevent this:
+
+| The agent can | Paths |
+| --- | --- |
+| Not write | The home's checkout, and every worktree of the home and its members that is on a protected branch |
+| Write | The topic's worktree of the home and of each member, also before it exists. The worktrees the session has. What git changes in a bare repo when you commit there. The directory of the home's [handoffs](#handoffs) |
+| Read | The home, its members, and the handoffs |
+
+Not writing always wins. To add rules, set [`[home.permissions]`](config.md#permissions-of-a-home).
+
+```sh
+bench agent permissions                              # the session of this terminal
+bench agent permissions --in hq/search --agent codex # as codex gets them
+```
+
+It shows the rules, where they come from, and the arguments for the agent. It changes nothing.
+
+bench translates the rules for each agent:
+
+| Agent | How | Commands |
+| --- | --- | --- |
+| `claude` | `--settings` with a file | `allow_commands` and `ask_commands` |
+| `agy` | `--settings` with a file. It includes the rules from your own `settings.json`, as they are at that moment | `allow_commands` and `ask_commands` |
+| `codex` | `-c` with a permission profile, for its sandbox | Not supported. bench warns when you set some |
+| Your own | Not at all. bench warns that nothing limits the agent | Not supported |
+
+How far this goes depends on the agent:
+
+- `codex` runs its commands in a sandbox, so the rules count for everything they do.
+- `claude` applies them to its own file tools and to redirects such as `> file`. Another shell command you let it run can still change a file, so don't allow commands that do.
+- `agy` applies them to its own file tools. Its docs don't say what they mean for shell commands.
+- To commit in a worktree, an agent needs to write a repo's `refs`. So the rules don't keep it from moving a branch with git.
+- In a normal clone, git's data is inside the main worktree. If that is on a protected branch, `codex` can't commit in the clone's other worktrees. Bare repos don't have this problem, once they have a `logs` directory.
+- An agent keeps the rules it started with. Open or swap again after you change them, or add a repo that isn't in the topic's usual place.
+- A member that bench can't open, or that has no usable `worktree_dir`, is left out with a warning.
+- For `claude` and `agy`, a path with `*`, `?`, `[`, `]`, or `\` is a `CONFIG_ERROR`, because they would read it as a pattern.
+- Don't put `--settings` in your own `command`. bench adds its own after it.
+
+Agents in worktrees and directories that aren't home sessions run without any of this.
 
 ## Report the conversation
 
@@ -159,5 +202,6 @@ The same report twice is fine. If another command is changing the session, `reco
 1. Write `src/agents/connectors/<name>.ts`. It exports an `AgentConnector`, as described in `src/agents/types.ts`.
 2. Add it to `CONNECTORS` in `src/agents/registry.ts`. `--agent`, the config check, and the hints then know its name.
 3. If it can start with a prompt and stay interactive, set `supports_prompt`. Then it gets [handoffs](#handoffs).
-4. Extend the tests in `src/agents/registry.test.ts`. One of them checks that the agent's flags and fields stay in its connector.
-5. Add it to the table above.
+4. If it can take rules for paths, set `supports_permissions` and write `compilePermissions`. Try the rules with the real agent, most of all in the directory it starts in.
+5. Extend the tests in `src/agents/registry.test.ts`. One of them checks that the agent's flags and fields stay in its connector.
+6. Add it to the tables above.

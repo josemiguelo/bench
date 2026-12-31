@@ -8,13 +8,18 @@ import { BUILT_INS, GIT_ENV, git, makeScratch, snapshot, writeFiles } from "../t
 import { createHome } from "../testing/home-fixture.ts";
 import { openSession } from "./lifecycle.ts";
 import { recordRun } from "./runs.ts";
-import { handoffPath, readSession, sessionId, writeSession } from "./store.ts";
+import { handoffPath, policyPath, readSession, sessionId, writeSession } from "./store.ts";
 import { planSwap, runSwap, type SwapRequest } from "./swap.ts";
 
 const scratch = makeScratch("bench-swap-");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 let count = 0;
 const session = sessionId("hq", "foo");
+
+/** Without the arguments for permissions, which permissions.test.ts covers. */
+function withoutPermissions(command: readonly string[]): string[] {
+  return command.filter((arg, index) => !["--settings", "-c"].includes(arg) && !["--settings", "-c"].includes(command[index - 1] ?? ""));
+}
 
 /** A saved session `hq/foo`. Every built-in agent is a script that writes down how it runs. */
 async function setUp({ home = "", config = "", trusted = true } = {}) {
@@ -46,7 +51,7 @@ async function setUp({ home = "", config = "", trusted = true } = {}) {
   const running = () => {
     const [cwd, ...lines] = readFileSync(log, "utf8").trimEnd().split("\n");
     const at = lines.findIndex((line) => line.startsWith("arg "));
-    return { cwd, env: lines.slice(0, at), args: lines.slice(at).map((line) => line.slice(4)) };
+    return { cwd, env: lines.slice(0, at), args: withoutPermissions(lines.slice(at).map((line) => line.slice(4))) };
   };
   return { dir, repo, stateDir, log, saved, plan, swap, record, warnings, handoff, writeHandoff, running, prompt: `Read the handoff checkpoint at ${handoff} and continue the session.` };
 }
@@ -61,14 +66,14 @@ describe("planSwap", () => {
       agent: { name: "claude", mode: "fresh", conversation_id: null },
       command: {
         env: { BENCH_SESSION_ID: "hq/foo", BENCH_HOME: "hq", BENCH_TOPIC: "foo", BENCH_AGENT: "claude", BENCH_RUN_ID: "<new-uuid>", BENCH_STATE_DIR: stateDir },
-        argv: [...command, "--session-id", "<new-uuid>", "--name", "hq/foo"],
+        argv: [...command, "--settings", policyPath(stateDir, session, "claude"), "--session-id", "<new-uuid>", "--name", "hq/foo"],
       },
     });
     expect(snapshot(dir)).toEqual(before);
     writeHandoff("  \n");
     expect(await plan("claude")).toMatchObject({ prompt: null, handoff: { exists: true, nonempty: false } });
     writeHandoff("next: tests");
-    expect((await plan("claude")).command!.argv).toEqual([...command, "--session-id", "<new-uuid>", "--name", "hq/foo", prompt]);
+    expect(withoutPermissions((await plan("claude")).command!.argv)).toEqual([...command, "--session-id", "<new-uuid>", "--name", "hq/foo", prompt]);
     expect(await plan("claude", { no_handoff: true })).toMatchObject({ prompt: null, handoff: { nonempty: true } });
     expect(await plan("mine")).toMatchObject({ prompt: null, uses_handoff: true, command: { argv: [command[0], "mine"] } });
   });
@@ -143,9 +148,10 @@ describe("runSwap", () => {
     const { swap, warnings, writeHandoff, handoff, running } = await setUp();
     writeHandoff("next");
     await swap("mine", { no_handoff: true });
-    expect(warnings).toEqual([]);
+    const unlimited = expect.stringContaining("can't limit what 'mine' does");
+    expect(warnings).toEqual([unlimited]);
     await swap("mine");
-    expect(warnings).toEqual([expect.stringContaining(handoff)]);
+    expect(warnings).toEqual([unlimited, unlimited, expect.stringContaining(handoff)]);
     expect(running().args).toEqual(["mine"]);
   });
 

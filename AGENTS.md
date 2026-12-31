@@ -53,9 +53,10 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/mux/layout.ts` | Picking a layout, its trust, and the commands of its tabs |
 | `src/mux/spaces.ts` | The safety rules for opening and closing spaces and tabs |
 | `src/sessions/types.ts` | The session record, as saved and as shown |
-| `src/sessions/store.ts` | Session ids, and reading and writing their files. Handoffs, too |
+| `src/sessions/store.ts` | Session ids, and reading and writing their files. Handoffs and policies, too |
 | `src/sessions/resolve.ts` | Which session a command is about |
 | `src/sessions/agents.ts` | Which agent a session gets, and which conversation it goes back to |
+| `src/sessions/permissions.ts` | What the agents of a session can do, and passing it on |
 | `src/sessions/swap.ts` | Changing the agent of a session, and running the new one |
 | `src/sessions/runs.ts` | Saving the conversation an agent reports |
 | `src/sessions/lifecycle.ts` | Opening, closing, and observing home sessions |
@@ -118,6 +119,9 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - Only agents of home sessions get `BENCH_*` variables. Others are launched as they are, without a record.
 - `swap` saves the new run under the session's lock, and releases it before the agent starts. It keeps the runs of all other agents, and puts the session back if the agent can't start.
 - bench only reads and deletes a handoff, never writes one. `deleteSession` deletes it first, so a later session with the same name never gets it.
+- Every agent of a home session gets the policy from `src/sessions/permissions.ts`. Its paths are in no agent's own syntax: a connector translates them, and throws when a rule wouldn't mean the same. `deny_write` always wins. Whatever an agent can't enforce is a warning.
+- Test the rules of a connector with the real agent. Two traps so far: `claude` needs `//` for an absolute path, and `codex` can write in the directory it starts in unless `:workspace_roots` says otherwise.
+- Policy files are written only right before an agent starts, never by `--plan` or `agent permissions`.
 - Never pick a multiplexer by guessing. It comes from `--mux`, `BENCH_MUX`, or the config. Only `bench session` needs one, and `list`, `inspect`, and `open --no-mux-space` work without.
 - `src/config/` gets the names of the multiplexers and built-in agents as an argument, because it can't import from `src/mux/` or `src/agents/`.
 - `src/cli/` never imports from `src/main.ts`.

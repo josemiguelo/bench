@@ -107,7 +107,7 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 | `session open` | `kind`: `worktree`, with `repo` and `worktree`, or `cwd`, for `--cwd`. Then `space` (an opened space) |
 | `session open --plan` | `kind` and what comes with it, `plan` (always `true`), `space` (a planned space), `can_proceed`, `blockers[]` |
 | `session open --home` | `kind` (`home`), `action` (`created` or `reused`), `session` (a session), `state_path`, `space` (an opened space) or null, `agent` (`name`, `mode`: `fresh` or `resume`, `run_id`, `conversation_id` or null) or null when bench launched none |
-| `session open --home --plan` | `kind` (`home`), `plan` (always `true`), `action` (`create` or `reuse`), `session` (`id`, `home`, `topic`, `home_repo`), `state_path`, `space` (a planned space) or null, `agent` (`name`, `mode`, `conversation_id` to resume or null, `argv`) or null, `can_proceed`, `blockers[]` |
+| `session open --home --plan` | `kind` (`home`), `plan` (always `true`), `action` (`create` or `reuse`), `session` (`id`, `home`, `topic`, `home_repo`), `state_path`, `space` (a planned space) or null, `agent` (`name`, `mode`, `conversation_id` to resume or null, `argv`, `policy_file` or null, `permission_args` or null when a blocker says why there are none) or null, `can_proceed`, `blockers[]` |
 | `session list` | `sessions[]` (a session with `state_path`), `unreadable[]` (`path`, `error`). With `--live` also `mux`, `untracked_spaces[]` (`id`, `name`, `cwd`, `machine`) or null when unknown, and the space status in each session |
 | `session inspect` | `session`, `source` (`argument`, `BENCH_SESSION_ID`, or `terminal`), `state_path`, `handoff` (as below, or null with a warning when bench can't read it), `reading`, `member_states[]`. With `--live` also `mux` and the space status |
 | `session add-repo` | `session` as it is saved now, `state_path`, `repo`, `member` (a member), `worktree`, `hooks[]` (results) |
@@ -128,7 +128,8 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 | `session close-tab --plan` | `plan` (always `true`), `mux`, `action` (`close`, `not_open`, or `unknown`), `tab` (`id`, `name`) or null, `space` (`id`, `name`) or null, `can_proceed`, `blockers[]` |
 | `session handoff` | `session` (`id`, `home`, `topic`), `path`, `exists`, `nonempty` (false with only whitespace), `bytes` |
 | `session handoff --clear` | `session`, `path`, `cleared` (false when there was none) |
-| `agent swap --plan` | `plan` (always `true`), `session` (`id`, `home`, `topic`), `state_path`, `cwd`, `active` (the agent now) or null, `agent`, `mode` (`fresh` or `resume`) or null, `conversation_id` to resume or null, `handoff` (`path`, `exists`, `nonempty`, `bytes`) or null when bench can't read it, `prompt` or null, `env`, `argv`, `can_proceed`, `blockers[]`. `mode`, `env`, and `argv` are null when bench doesn't know the agent |
+| `agent swap --plan` | `plan` (always `true`), `session` (`id`, `home`, `topic`), `state_path`, `cwd`, `active` (the agent now) or null, `agent`, `mode` (`fresh` or `resume`) or null, `conversation_id` to resume or null, `handoff` (`path`, `exists`, `nonempty`, `bytes`) or null when bench can't read it, `prompt` or null, `policy_file` or null, `permission_args` or null, `env`, `argv`, `can_proceed`, `blockers[]`. `mode`, `env`, and `argv` are null when bench doesn't know the agent |
+| `agent permissions` | `session` (`id`, `home`, `topic`), `sources[]`, `deny_write[]`, `write[]`, `read[]`, `allow_commands[]`, `ask_commands[]`, `agent` or null, `compiled` (`supports_permissions`, `policy_file` or null, `args[]`) or null without an agent |
 | `agent record-run` | `session` (`id`, `home`, `topic`), `agent`, `run_id`, `conversation_id`, `started_at`, `confirmed_at`, `already_confirmed`, `state_path` |
 
 `mux` is the name of the multiplexer. It is in the `space` of `session open` and the `tab` of `session open-tab`, or next to `action` or `closed`.
@@ -213,7 +214,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `UNKNOWN_FLAG` | 2 | The flag doesn't exist |
 | `MISSING_FLAG_VALUE` | 2 | A flag needs a value and has none |
 | `UNEXPECTED_FLAG_VALUE` | 2 | A boolean flag was given a value |
-| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, bench can't use its state directory, a path in it leads to a linked worktree, a home has a problem during `wt merge`, `wt remove`, `session finish`, or `session drop`, `wt add` has no usable `worktree_dir`, the home of a session isn't trusted or has no `[home]`, or a layout needs an agent and nothing names one, or the home doesn't allow it |
+| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, bench can't use its state directory, a path in it leads to a linked worktree, a home has a problem during `wt merge`, `wt remove`, `session finish`, or `session drop`, `wt add` has no usable `worktree_dir`, the home of a session isn't trusted or has no `[home]`, or a layout needs an agent and nothing names one, or the home doesn't allow it, or bench can't write safe [permissions](agents.md#permissions) for it |
 | `NOT_IN_GIT_REPO` | 1 | The current directory, or the `--repo` path, isn't in a git repo |
 | `REPO_NOT_FOUND` | 1 | The `--repo` path doesn't exist, or no home, named repo, or member has this name |
 | `AMBIGUOUS_REPO` | 1 | The `--repo` name stands for more than one repo |

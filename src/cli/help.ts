@@ -74,6 +74,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     summary: "Connect coding agents to your sessions",
     commands: {
       swap: "Switch to a different agent in the current terminal",
+      permissions: "Show effective agent permissions for a session",
       "record-run": "Record a provider's conversation ID for the active session run",
     },
   },

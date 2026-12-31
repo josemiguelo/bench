@@ -68,11 +68,22 @@ export interface MemberConfig {
 }
 
 /** A [home] table, which makes a repo a home. It can be empty. */
+/** What the agents of a home's sessions can do, on top of what bench sets for every session. */
+export interface HomePermissionsConfig {
+  read?: string[];
+  write?: string[];
+  /** Wins over `write`. */
+  deny_write?: string[];
+  allow_commands?: string[];
+  ask_commands?: string[];
+}
+
 export interface HomeConfig {
   /** The only agents its sessions can run. Any agent when it isn't set. */
   allowed_agents?: string[];
   /** For its sessions, before the global one. */
   default_agent?: string;
+  permissions?: HomePermissionsConfig;
   members: MemberConfig[];
 }
 
@@ -309,8 +320,24 @@ function parseHome(reader: TableReader, context: FileContext): HomeConfig {
   if (allowed_agents?.length && default_agent !== undefined && !allowed_agents.includes(default_agent)) {
     reader.report("default_agent", `is '${default_agent}', which isn't in allowed_agents`);
   }
+  const permissions = parsePermissions(reader, context);
   reader.rejectUnknown();
-  return defined({ members, allowed_agents, default_agent });
+  return defined({ members, allowed_agents, default_agent, permissions });
+}
+
+function parsePermissions(reader: TableReader, { home }: FileContext): HomePermissionsConfig | undefined {
+  const table = reader.table("permissions");
+  if (table === undefined) return undefined;
+  const paths = (key: string) => table.absolutePaths(key, home)?.map(canonicalPath);
+  const permissions = {
+    read: paths("read"),
+    write: paths("write"),
+    deny_write: paths("deny_write"),
+    allow_commands: table.strings("allow_commands"),
+    ask_commands: table.strings("ask_commands"),
+  };
+  table.rejectUnknown();
+  return defined(permissions);
 }
 
 function parseMembers(reader: TableReader, { source, home }: FileContext): MemberConfig[] {

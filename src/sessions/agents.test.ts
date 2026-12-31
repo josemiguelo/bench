@@ -18,6 +18,11 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 let count = 0;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** Without the arguments for permissions, which permissions.test.ts covers. */
+function withoutPermissions(command: readonly string[]): string[] {
+  return command.filter((arg, index) => !["--settings", "-c"].includes(arg) && !["--settings", "-c"].includes(command[index - 1] ?? ""));
+}
+
 /** A home `hq` whose default layout has a shell first, and then the agent's tab. */
 function setUp({ home = "", config = 'default_agent = "claude"' } = {}) {
   const dir = join(scratch, `case-${++count}`);
@@ -55,7 +60,7 @@ function setUp({ home = "", config = 'default_agent = "claude"' } = {}) {
     const call = calls.find(([, input]) => input.space === space!.space_id && input.name === "helper")!;
     const argv = call[1].argv!;
     const at = argv.findIndex((arg, index) => index > 0 && !arg.startsWith("BENCH_"));
-    return { env: Object.fromEntries(argv.slice(1, at).map((text) => text.split("=", 2))) as Record<string, string>, command: argv.slice(at) };
+    return { env: Object.fromEntries(argv.slice(1, at).map((text) => text.split("=", 2))) as Record<string, string>, command: withoutPermissions(argv.slice(at)) };
   };
   const record = (topic: string, agent: string, conversation_id: string, run_id = saved(topic)!.agent.runs[agent]!.run_id) =>
     recordRun(stateDir, sessionId("hq", topic), { agent, run_id, conversation_id }, 0);
@@ -86,7 +91,7 @@ describe("open", () => {
     const { stateDir, plan, open, close } = setUp();
     const planned = await plan("foo");
     expect(planned).toMatchObject({ blockers: [], agent: { name: "claude", mode: "fresh", conversation_id: null }, layout: { agent: "claude" } });
-    expect(planned.layout!.tabs[1]!.argv).toEqual([
+    expect(withoutPermissions(planned.layout!.tabs[1]!.argv!)).toEqual([
       ...["env", "BENCH_SESSION_ID=hq/foo", "BENCH_HOME=hq", "BENCH_TOPIC=foo", "BENCH_AGENT=claude", "BENCH_RUN_ID=<new-uuid>", `BENCH_STATE_DIR=${stateDir}`],
       ...["claude", "--session-id", "<new-uuid>", "--name", "hq/foo"],
     ]);
@@ -95,7 +100,7 @@ describe("open", () => {
     await close("foo");
     const id = record.agent.runs.claude!.conversation_id!;
     expect(await plan("foo")).toMatchObject({ agent: { mode: "resume", conversation_id: id } });
-    expect((await plan("foo")).layout!.tabs[1]!.argv!.slice(-3)).toEqual(["claude", "--resume", id]);
+    expect(withoutPermissions((await plan("foo")).layout!.tabs[1]!.argv!).slice(-3)).toEqual(["claude", "--resume", id]);
   });
 
   test.each([

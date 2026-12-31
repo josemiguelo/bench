@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
 import { runInForeground } from "../agents/launch.ts";
+import type { CompiledPermissions } from "../agents/types.ts";
 import { knownAgentNames, managedCommand, resolveAgent } from "../agents/registry.ts";
 import { checkHomeAgents, configError } from "../config/load.ts";
 import type { Env } from "../core/env.ts";
@@ -7,6 +8,7 @@ import { attempt, BenchError } from "../core/errors.ts";
 import { withSessionLock } from "../core/lock.ts";
 import { type AgentPlan, createRun, planConversation, previewIds } from "./agents.ts";
 import { checkSessionHome, findHome, type SessionContext } from "./lifecycle.ts";
+import { planPermissions, preparePermissions } from "./permissions.ts";
 import { requireSession } from "./resolve.ts";
 import { type HandoffInfo, readHandoffInfo, readSession, type SessionId, writeSession } from "./store.ts";
 import type { SessionRecord } from "./types.ts";
@@ -35,6 +37,8 @@ export interface SwapPlan {
   prompt: string | null;
   /** With `<new-uuid>` for ids that don't exist yet. */
   command: { env: Record<string, string>; argv: string[] } | null;
+  /** Null when something else is in the way already. */
+  permissions: CompiledPermissions | null;
   warnings: string[];
   blockers: BenchError[];
 }
@@ -66,8 +70,12 @@ export async function planSwap(context: SessionContext, record: SessionRecord, {
   if (found instanceof BenchError && !no_handoff) blockers.push(found);
   const uses_handoff = !no_handoff && handoff !== null && handoff.nonempty;
   const prompt = uses_handoff && agent?.agent.connector.supports_prompt ? `Read the handoff checkpoint at ${handoff.path} and continue the session.` : null;
-  const command = agent && managedCommand(agent.agent, record, { ...previewIds(agent), resume_id: agent.conversation_id, state_dir: context.stateDir, prompt });
-  return { record, cwd, agent, handoff, uses_handoff, prompt, command, warnings, blockers };
+  // Without trust, or without its checkout, there is nothing to go by.
+  const compiled = agent === null || blockers.length > 0 ? null : await attempt(() => planPermissions(context, record, target, agent.agent));
+  if (compiled instanceof BenchError) blockers.push(compiled);
+  const permissions = compiled instanceof BenchError ? null : compiled;
+  const command = agent && managedCommand(agent.agent, record, { ...previewIds(agent), permission_args: permissions?.args, resume_id: agent.conversation_id, state_dir: context.stateDir, prompt });
+  return { record, cwd, agent, handoff, uses_handoff, prompt, command, permissions, warnings: [...warnings, ...(permissions?.warnings ?? [])], blockers };
 }
 
 export interface SwapIo {
@@ -83,14 +91,16 @@ export async function runSwap(context: SessionContext, session: SessionId, reque
     const plan = await planSwap(context, requireSession(stateDir, session), request);
     if (plan.blockers[0] !== undefined) throw plan.blockers[0];
     const { record, prompt } = plan;
+    const permissions = plan.permissions!;
     const agent = plan.agent!;
     const { run, session_id } = createRun(agent);
-    const command = managedCommand(agent.agent, record, { run_id: run.run_id, session_id, resume_id: agent.conversation_id, state_dir: stateDir, prompt });
+    const command = managedCommand(agent.agent, record, { run_id: run.run_id, session_id, resume_id: agent.conversation_id, state_dir: stateDir, permission_args: permissions.args, prompt });
     const saved: SessionRecord = {
       ...record,
       agent: { active: agent.name, runs: { ...record.agent.runs, [agent.name]: run } },
       updated_at: new Date().toISOString(),
     };
+    preparePermissions(stateDir, record, permissions);
     writeSession(stateDir, saved);
     return { plan, saved, command };
   });

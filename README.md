@@ -20,7 +20,7 @@ bench is a CLI for your git worktrees, terminal sessions, and coding agents. It 
 | `bench config` | `show`, `validate` |
 | `bench wt` | `list`, `show`, `add`, `merge`, `remove` |
 | `bench session` | `list`, `inspect`, `open`, `add-repo`, `repair`, `handoff`, `close`, `finish`, `drop`, `open-tab`, `close-tab` |
-| `bench agent` | `swap`, `record-run` |
+| `bench agent` | `swap`, `permissions`, `record-run` |
 
 Run `bench --help` or `bench <group> --help` for details.
 
@@ -93,7 +93,7 @@ bench session open fix --agent codex
 bench session open search --home hq --agent claude
 ```
 
-A home session goes back to its own conversation when you open it again, never to the latest one in the directory. `bench agent swap codex` switches it to another agent, and passes on what the last one wrote in the session's handoff. `codex` and `agy` need a small hook for that. [docs/agents.md](docs/agents.md) has the details.
+A home session goes back to its own conversation when you open it again, never to the latest one in the directory. `bench agent swap codex` switches it to another agent, and passes on what the last one wrote in the session's handoff. bench also tells the agent to stay out of the checkout all sessions share; `bench agent permissions` shows the rules. `codex` and `agy` need a small hook for that. [docs/agents.md](docs/agents.md) has the details.
 
 ## Configure
 

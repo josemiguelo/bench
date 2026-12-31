@@ -9,7 +9,7 @@ import type { Env } from "./core/env.ts";
 import { lockPath, sessionLockPath, withRepoLock, withSessionLock } from "./core/lock.ts";
 import { BenchError, toBenchError } from "./core/errors.ts";
 import { runCli } from "./main.ts";
-import { handoffPath, sessionPath } from "./sessions/store.ts";
+import { handoffPath, policyPath, sessionPath } from "./sessions/store.ts";
 import { FakeHerdr } from "./testing/fake-herdr.ts";
 import { createHome, gitInventory } from "./testing/home-fixture.ts";
 import { GIT_ENV, git, makeScratch, RepoFixture, snapshot, writeFiles } from "./testing/git-fixture.ts";
@@ -122,7 +122,7 @@ describe("help and version", () => {
       ["config", ["show", "validate"]],
       ["wt", ["list", "show", "add", "merge", "remove"]],
       ["session", ["list", "inspect", "open", "add-repo", "repair", "handoff", "close", "finish", "drop", "open-tab", "close-tab"]],
-      ["agent", ["swap", "record-run"]],
+      ["agent", ["swap", "permissions", "record-run"]],
     ]);
   });
 
@@ -229,7 +229,7 @@ describe("errors", () => {
 
   test.each<string[]>([
     ["session", "agent"],
-    ["agent", "permissions"],
+    ["agent", "nope"],
   ])("doesn't know '%s %s', also not its help", async (...argv) => {
     const known = argv.join(" ");
     for (const extra of [[], ["--help"]]) {
@@ -2990,8 +2990,8 @@ describe("agents", () => {
   };
 
   test.each([
-    ["codex", (id: string) => ({ session_id: id }), ["codex", "--no-daemon", "resume"]],
-    ["agy", (id: string) => ({ conversationId: id, rootConversationId: id }), ["agy", "--conversation"]],
+    ["codex", (id: string) => ({ session_id: id }), ["resume"]],
+    ["agy", (id: string) => ({ conversationId: id, rootConversationId: id }), ["--conversation"]],
   ])("%s reports its conversation from a hook, and each topic goes back to its own", async (agent, payload, resume) => {
     const { call, open, launched, hook } = setUp();
     for (const topic of ["a", "b"]) {
@@ -3054,12 +3054,39 @@ describe("agents", () => {
     expect((await call("session", "open", "a", "--home", "hq", "--plan")).data.agent).toBeNull();
   });
 
+  test("the config shows what the agents of a home may do", async () => {
+    const dir = join(scratch, "permitted");
+    const home = createHome(join(dir, "hq"), '[home.permissions]\nwrite = ["/srv/a", "/srv/b"]\nask_commands = []\n');
+    const config = writeConfig("permitted-config", { "config.toml": `[homes]\nhq = "${home.path}"\n` });
+    const env = { ...ENV, BENCH_CONFIG_DIR: config };
+    const permissions = { write: ["/srv/a", "/srv/b"], ask_commands: [] };
+    expect((await runIn(scratch, env, "config", "show")).stdout).toContain("permissions:\n      write: /srv/a, /srv/b\n      ask_commands: none\n");
+    const { data } = JSON.parse((await runIn(home.path, env, "config", "show", "--json")).stdout);
+    expect(data).toMatchObject({ homes: [{ permissions }], repo: { home: { permissions } } });
+  });
+
   test("the config shows your agents, and what a home allows", async () => {
     const { env } = setUp('[agents.mine]\ncommand = ["mine", "-x"]\n[agents.codex]');
     const { stdout } = await runIn(scratch, env, "config", "show");
     expect(stdout).toContain('Agents:\n  mine\n    command: ["mine", "-x"]\n');
     expect(stdout).toContain("  codex\n    command: the built-in one\n");
     expect(stdout).toContain("allowed_agents: agy, codex, claude\n    default_agent:  codex\n");
+  });
+
+  test("open --plan shows the permissions, and only opening writes them", async () => {
+    const { env, state, call, open, launched } = setUp();
+    const policy_file = policyPath(state, { home: "hq", topic: "a" }, "claude");
+    expect((await open("a", "--agent", "claude", "--plan")).data.agent).toMatchObject({ policy_file, permission_args: ["--settings", policy_file] });
+    expect((await runIn(scratch, env, "session", "open", "a", "--home", "hq", "--agent", "claude", "--plan")).stdout).toContain(policy_file);
+    expect(existsSync(state)).toBe(false);
+    await open("a", "--agent", "claude");
+    expect(launched()).toContain(policy_file);
+    expect(statSync(policy_file).mode & 0o777).toBe(0o600);
+    // In the space of the session, bench finds it by itself.
+    const { exitCode, stdout } = await runIn(scratch, { ...env, HC_TERMINAL_ID: "t1" }, "agent", "permissions", "--json");
+    expect({ exitCode, data: JSON.parse(stdout).data }).toMatchObject({ exitCode: 0, data: { session: { id: "hq/a" }, agent: "claude", compiled: { policy_file } } });
+    expect((await call("session", "finish", "hq/a", "--no-mux")).ok).toBe(true);
+    expect(existsSync(policy_file)).toBe(false);
   });
 
   test("close-tab refuses the agent's tab, but not the one next to it", async () => {
@@ -3153,6 +3180,7 @@ exit \${CODE:-0}
     const { dir, home, script, state, call, text, swap, path } = await setUp();
     writeHandoff(state, "hq", "foo", "next");
     const before = snapshot(dir);
+    const policy = policyPath(state, { home: "hq", topic: "foo" }, "agy");
     const prompt = `Read the handoff checkpoint at ${path} and continue the session.`;
     const plan = (...argv: string[]) => call("agent", "swap", ...argv, "--in", "hq/foo", "--plan");
     expect((await plan("agy")).data).toEqual({
@@ -3166,12 +3194,14 @@ exit \${CODE:-0}
       conversation_id: null,
       handoff: { path, exists: true, nonempty: true, bytes: 4 },
       prompt,
+      policy_file: policy,
+      permission_args: ["--settings", policy],
       env: { BENCH_SESSION_ID: "hq/foo", BENCH_HOME: "hq", BENCH_TOPIC: "foo", BENCH_AGENT: "agy", BENCH_RUN_ID: "<new-uuid>", BENCH_STATE_DIR: state },
-      argv: [script, "agy", "--prompt-interactive", prompt],
+      argv: [script, "agy", "--settings", policy, "--prompt-interactive", prompt],
       can_proceed: true,
       blockers: [],
     });
-    expect((await plan("agy", "--no-handoff")).data).toMatchObject({ prompt: null, argv: [script, "agy"] });
+    expect((await plan("agy", "--no-handoff")).data).toMatchObject({ prompt: null, argv: [script, "agy", "--settings", policy] });
     expect(await plan("codex")).toMatchObject({ exitCode: 0, data: { can_proceed: false, blockers: [{ code: "CONFIG_ERROR" }] } });
     const human = (await text("agent", "swap", "mine", "--in", "hq/foo", "--plan")).stdout;
     expect(human).toStartWith("Plan: switch session 'hq/foo' to 'mine'\n");
@@ -3187,6 +3217,7 @@ exit \${CODE:-0}
     const { home, log, script, state, call, swap, saved, running, path } = await setUp();
     writeHandoff(state, "hq", "foo", "next");
     const prompt = `Read the handoff checkpoint at ${path} and continue the session.`;
+    const policy = ["--settings", policyPath(state, { home: "hq", topic: "foo" }, "agy")];
     const REPORT = '{"conversationId":"a1"}';
     // Its own exit code, and nothing from bench around it.
     expect(await swap({ REPORT, CODE: "42" }, "agy")).toEqual({ exitCode: 42, stdout: "", stderr: "" });
@@ -3195,7 +3226,7 @@ exit \${CODE:-0}
     expect(running()).toEqual([
       home.worktree("main"),
       ...["BENCH_AGENT=agy", "BENCH_HOME=hq", `BENCH_RUN_ID=${first.run_id}`, "BENCH_SESSION_ID=hq/foo", `BENCH_STATE_DIR=${state}`, "BENCH_TOPIC=foo"],
-      ...["agy", "--prompt-interactive", prompt].map((arg) => `arg ${arg}`),
+      ...["agy", ...policy, "--prompt-interactive", prompt].map((arg) => `arg ${arg}`),
     ]);
     expect(first).toMatchObject({ conversation_id: "a1", confirmed_at: expect.any(String) });
 
@@ -3208,11 +3239,47 @@ exit \${CODE:-0}
 
     expect((await call("agent", "swap", "agy", "--in", "hq/foo", "--plan")).data).toMatchObject({ active: "claude", mode: "resume", conversation_id: "a1" });
     await swap({}, "agy");
-    expect(running().filter((line) => line.startsWith("arg "))).toEqual(["agy", "--conversation", "a1", "--prompt-interactive", prompt].map((arg) => `arg ${arg}`));
-    expect((await call("agent", "swap", "agy", "--fresh", "--in", "hq/foo", "--plan")).data).toMatchObject({ mode: "fresh", argv: [script, "agy", "--prompt-interactive", prompt] });
+    expect(running().filter((line) => line.startsWith("arg "))).toEqual(["agy", ...policy, "--conversation", "a1", "--prompt-interactive", prompt].map((arg) => `arg ${arg}`));
+    expect((await call("agent", "swap", "agy", "--fresh", "--in", "hq/foo", "--plan")).data).toMatchObject({ mode: "fresh", argv: [script, "agy", ...policy, "--prompt-interactive", prompt] });
     await swap({ REPORT: '{"conversationId":"a2"}' }, "agy", "--fresh");
     expect((await saved()).runs.agy.conversation_id).toBe("a2");
     expect(await swap({}, "mine")).toEqual({ exitCode: 0, stdout: "", stderr: expect.stringContaining(path) });
+  });
+
+  test("agent permissions shows the policy of a session, and writes nothing", async () => {
+    const { dir, home, env, state, call, text, swap } = await setUp();
+    const policy_file = policyPath(state, { home: "hq", topic: "foo" }, "agy");
+    const before = snapshot(dir);
+    const { data } = await call("agent", "permissions", "--in", "hq/foo");
+    expect(data).toEqual({
+      session: { id: "hq/foo", home: "hq", topic: "foo" },
+      read: [home.path, dirname(handoffPath(state, { home: "hq", topic: "foo" }))],
+      write: expect.arrayContaining([join(home.path, "objects")]),
+      deny_write: [home.worktree("main")],
+      allow_commands: [],
+      ask_commands: [],
+      sources: ["built-in shared-checkout baseline"],
+      agent: null,
+      compiled: null,
+    });
+    expect((await call("agent", "permissions", "--in", "hq/foo", "--agent", "agy")).data).toMatchObject({ agent: "agy", compiled: { supports_permissions: true, policy_file, args: ["--settings", policy_file] } });
+    expect(await call("agent", "permissions", "--in", "hq/foo", "--agent", "mine")).toMatchObject({
+      data: { compiled: { supports_permissions: false, policy_file: null, args: [] } },
+      warnings: [expect.stringContaining("can't limit")],
+    });
+    expect((await call("agent", "permissions", "--in", "hq/foo", "--agent", "nope")).error.code).toBe("UNKNOWN_AGENT");
+    expect((await call("agent", "permissions")).error.code).toBe("SESSION_NOT_FOUND");
+    expect(snapshot(dir)).toEqual(before);
+
+    await swap({}, "agy");
+    expect(statSync(policy_file).mode & 0o777).toBe(0o600);
+    const { stdout } = await runIn(tmpdir(), { ...env, BENCH_SESSION_ID: "hq/foo" }, "agent", "permissions");
+    expect(stdout).toStartWith("Permissions of session hq/foo\n");
+    expect(stdout).toContain(`\n    ${home.worktree("main")}\n`);
+    expect(stdout).toContain(`["--settings", "${policy_file}"]`);
+    expect((await text("agent", "swap", "agy", "--in", "hq/foo", "--plan")).stdout).toContain(policy_file);
+    expect((await call("session", "drop", "hq/foo", "--no-mux")).ok).toBe(true);
+    expect(existsSync(dirname(policy_file))).toBe(false);
   });
 
   test.each(["SIGINT", "SIGTERM"] as const)("swap passes %s on, and ends with the agent", async (signal) => {

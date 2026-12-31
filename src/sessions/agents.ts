@@ -84,14 +84,14 @@ export interface PreparedLaunch {
 }
 
 /** The command that launches the agent, and the run to save once its tab exists. */
-export function prepareLaunch(plan: AgentPlan, layout: SpaceLayout, session: SessionId, stateDir: string): PreparedLaunch {
+export function prepareLaunch(plan: AgentPlan, layout: SpaceLayout, session: SessionId, stateDir: string, permission_args: readonly string[]): PreparedLaunch {
   const { run, session_id } = createRun(plan);
-  return { run, layout: launchLayout(plan, layout, session, { run_id: run.run_id, session_id, state_dir: stateDir }) };
+  return { run, layout: launchLayout(plan, layout, session, { run_id: run.run_id, session_id, state_dir: stateDir, permission_args }) };
 }
 
 /** The same for `--plan`, with `<new-uuid>` for the ids that opening the session makes up. */
-export function previewLaunch(plan: AgentPlan, layout: SpaceLayout, session: SessionId, stateDir: string): SpaceLayout {
-  return launchLayout(plan, layout, session, { ...previewIds(plan), state_dir: stateDir });
+export function previewLaunch(plan: AgentPlan, layout: SpaceLayout, session: SessionId, stateDir: string, permission_args: readonly string[]): SpaceLayout {
+  return launchLayout(plan, layout, session, { ...previewIds(plan), state_dir: stateDir, permission_args });
 }
 
 /** A new run to save, and the id to pass on when bench chooses the one of the conversation. */
@@ -114,7 +114,7 @@ function launchLayout(
   { name, agent, conversation_id }: AgentPlan,
   layout: SpaceLayout,
   session: SessionId,
-  ids: { run_id: string; session_id: string | null; state_dir: string },
+  ids: { run_id: string; session_id: string | null; state_dir: string; permission_args: readonly string[] },
 ): SpaceLayout {
   return withAgent(layout, name, managedArgv(agent, session, { ...ids, resume_id: conversation_id }));
 }

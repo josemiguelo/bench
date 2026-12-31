@@ -1,4 +1,5 @@
 import { resolveAgent, standaloneArgv } from "../../agents/registry.ts";
+import type { CompiledPermissions } from "../../agents/types.ts";
 import type { GlobalConfig } from "../../config/load.ts";
 import { attempt, BenchError } from "../../core/errors.ts";
 import { hasAgentTab, type LayoutRequest, missingAgent, resolveLayout, type SpaceLayout, type SpaceTab, withAgent } from "../../mux/layout.ts";
@@ -176,4 +177,11 @@ export function configuredMux(input: Parameters<typeof chooseMux>[0] & Parameter
     if (error instanceof BenchError && error.code === "MUX_NOT_CONFIGURED") return undefined;
     throw error;
   }
+}
+
+/** What an agent gets to know about its permissions. The arguments themselves are in its command. */
+export function permissionFields(style: Style, permissions: CompiledPermissions | null): Field[] {
+  if (permissions === null) return [];
+  const { args, file } = permissions;
+  return [["permissions", args.length === 0 ? style.warn("none, the agent takes no rules") : (file?.path ?? "in the command")]];
 }

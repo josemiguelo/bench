@@ -493,6 +493,19 @@ describe("agents", () => {
     expect(found[0]).toStartWith(expected);
   });
 
+  test("a home can say what they may do", () => {
+    const lists = 'allow_commands = ["git status"]\nask_commands = ["git push"]';
+    expect(bench(`[home.permissions]\nread = ["~/docs"]\nwrite = ["/w/../x"]\ndeny_write = []\n${lists}`)).toEqual({
+      value: { home: { members: [], permissions: { read: [`${HOME}/docs`], write: ["/x"], deny_write: [], allow_commands: ["git status"], ask_commands: ["git push"] } } },
+      issues: [],
+    });
+    expect(bench("[home.permissions]\nwrite = ['a']\ndeny = ['/x']\nask_commands = ['']").issues.map(({ field }) => field)).toEqual([
+      "home.permissions.write[0]",
+      "home.permissions.ask_commands[0]",
+      "home.permissions.deny",
+    ]);
+  });
+
   test("a home can limit them, and name its own default", () => {
     expect(bench("[home]\nallowed_agents = ['codex', 'mine']\ndefault_agent = 'mine'")).toEqual({
       value: { home: { members: [], allowed_agents: ["codex", "mine"], default_agent: "mine" } },

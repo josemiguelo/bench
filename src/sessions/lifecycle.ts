@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { knownAgentNames } from "../agents/registry.ts";
+import type { CompiledPermissions } from "../agents/types.ts";
 import { checkHomeAgents, configError } from "../config/load.ts";
 import { attempt, BenchError } from "../core/errors.ts";
 import { withSessionLock } from "../core/lock.ts";
@@ -12,8 +13,9 @@ import type { MuxConnector, MuxSpace } from "../mux/types.ts";
 import { type ResolvedRepo, resolveRepo } from "../repos/resolve.ts";
 import { type LoadedHome, openNamedRepo, type Workspace } from "../repos/workspace.ts";
 import { type AgentPlan, planAgent, prepareLaunch, previewLaunch } from "./agents.ts";
+import { planPermissions, preparePermissions } from "./permissions.ts";
 import { requireSession } from "./resolve.ts";
-import { readSession, type SessionId, sessionId, writeSession } from "./store.ts";
+import { clearPolicies, readSession, type SessionId, sessionId, writeSession } from "./store.ts";
 import type { AgentRun, SessionRecord, SessionSpaceBinding } from "./types.ts";
 
 // Sessions of a home read its default checkout together. Nothing here creates a branch or worktree, or fetches.
@@ -56,6 +58,8 @@ export interface SessionPlan {
   layout: SpaceLayout | null;
   /** For a new space. Null when the layout has no tab for an agent, or when a blocker says why. */
   agent: AgentPlan | null;
+  /** What the agent can do. Its warnings only matter when it launches. */
+  permissions: CompiledPermissions | null;
   /** What is wrong with the checkout's status, in words that follow its path. It only matters for something new. */
   unclean: string | undefined;
   warnings: string[];
@@ -144,7 +148,7 @@ export async function openSession(
     const { space: open, blockers, warnings } = await planSessionSpace(mux, plan, select);
     if (blockers[0] !== undefined) throw blockers[0];
 
-    const { existing, layout, name, agent } = plan;
+    const { existing, layout, name, agent, permissions } = plan;
     const base: Pick<OpenedSession, "action" | "layout" | "agent" | "warnings"> = {
       action: existing === undefined ? "created" : "reused",
       layout,
@@ -167,10 +171,11 @@ export async function openSession(
 
     // Saved as soon as the space exists. Before that, a multiplexer that fails would leave a session nobody opened.
     // An agent that reports back at once waits for the lock, so its run is saved by then.
-    const launch = agent && prepareLaunch(agent, layout!, plan.session, stateDir);
+    const launch = agent && prepareLaunch(agent, layout!, plan.session, stateDir, permissions!.args);
+    if (agent !== null) preparePermissions(stateDir, plan.session, permissions!);
     const { tabs } = launch?.layout ?? layout!;
     let launched: LaunchedAgent | null = null;
-    const { error, ...space } = await createFullSpace(mux, { name, cwd, tabs, select }, {
+    const opening = createFullSpace(mux, { name, cwd, tabs, select }, {
       closeCommand: () => `bench session close --in ${record.id}`,
       onTab: (id, tab, index) => {
         const binding = index > 0 ? record.space! : { mux: mux.name, space_id: id, space_name: name, agent_tab_id: null };
@@ -184,6 +189,11 @@ export async function openSession(
         }
       },
     });
+    const { error, ...space } = await opening.catch((failure: unknown) => {
+      if (existing === undefined && record.space === null) clearPolicies(stateDir, plan.session);
+      throw failure;
+    });
+    if (launched !== null) base.warnings.push(...permissions!.warnings);
     return { ...base, record, space, agent: launched, error };
   });
 }
@@ -355,10 +365,11 @@ export function checkSessionHome(record: SessionRecord, home: HomeTarget): Bench
 }
 
 async function planFor(
-  { workspace, stateDir }: SessionContext,
+  context: SessionContext,
   request: SessionRequest,
   target: HomeTarget,
 ): Promise<SessionPlan> {
+  const { workspace, stateDir } = context;
   const { session, location, repo } = target;
   const existing = readSession(stateDir, session);
   const blockers = checkHome(target);
@@ -382,6 +393,7 @@ async function planFor(
   // Without trust there is a blocker already, and no layout to go by.
   let layout = repo.trusted ? resolveLayout({ config: workspace.config, repo, layout: request.layout, agent: request.agent }) : null;
   let agent: AgentPlan | null = null;
+  let permissions: CompiledPermissions | null = null;
   if (layout !== null && repo.home !== undefined && hasAgentTab(layout)) {
     // Everywhere else a name bench doesn't know is only a warning.
     const issues = checkHomeAgents(knownAgentNames(workspace.config), repo.home, repo.bench_file!);
@@ -389,7 +401,15 @@ async function planFor(
     const planned = planAgent(layout, { session, home: repo.home, existing, requested: request.agent, config: workspace.config });
     agent = planned.plan;
     blockers.push(...planned.blockers);
-    layout = agent === null ? { ...layout, agent: null } : previewLaunch(agent, layout, session, stateDir);
+    const reading_cwd = recorded?.reading_cwd ?? checkout.path;
+    // Anything else in the way means nothing launches, and there may be no checkout to protect.
+    if (agent !== null && reading_cwd !== null && blockers.length === 0) {
+      const subject = { ...session, home_repo: { reading_cwd }, members: existing?.members ?? [] };
+      const compiled = await attempt(() => planPermissions(context, subject, target, agent!.agent));
+      if (compiled instanceof BenchError) blockers.push(compiled);
+      else permissions = compiled;
+    }
+    layout = agent === null ? { ...layout, agent: null } : previewLaunch(agent, layout, session, stateDir, permissions?.args ?? []);
   }
   return {
     session,
@@ -399,6 +419,7 @@ async function planFor(
     requested_name: request.name,
     layout,
     agent,
+    permissions,
     unclean: checkout.unclean,
     warnings: [...repo.warnings, ...checkout.warnings],
     blockers,

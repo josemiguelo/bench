@@ -5,6 +5,7 @@ import {
   DEFAULTS,
   HOOK_PHASES,
   type HookConfig,
+  type HomePermissionsConfig,
   type Layout,
   type MemberConfig,
   type TabConfig,
@@ -195,11 +196,16 @@ function homeFields(style: Style, home: LoadedHome): Field[] {
 }
 
 /** Only what the home sets. */
-function agentFields({ allowed_agents, default_agent }: Pick<LoadedHome, "allowed_agents" | "default_agent">, prefix = ""): Field[] {
+function agentFields({ allowed_agents, default_agent, permissions }: Pick<LoadedHome, "allowed_agents" | "default_agent" | "permissions">, prefix = ""): Field[] {
   return [
     ...(allowed_agents === undefined ? [] : ([[`${prefix}allowed_agents`, allowed_agents.join(", ")]] satisfies Field[])),
     ...(default_agent === undefined ? [] : ([[`${prefix}default_agent`, default_agent]] satisfies Field[])),
+    ...(permissions === undefined ? [] : ([[`${prefix}permissions`, formatPermissions(permissions)]] satisfies Field[])),
   ];
+}
+
+function formatPermissions(permissions: HomePermissionsConfig): string[] {
+  return Object.entries(permissions).map(([name, values]: [string, string[]]) => `${name}: ${values.length === 0 ? "none" : values.join(", ")}`);
 }
 
 function layoutFields(style: Style, layout: Layout): Field[] {

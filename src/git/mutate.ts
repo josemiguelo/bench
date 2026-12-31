@@ -355,7 +355,7 @@ async function checkMerged(
 }
 
 /** The canonical directory for new worktrees. It doesn't have to exist: git creates it. */
-function worktreeParent({ location, worktree_dir, home, bench_file, trusted, origins }: MutableRepo): string {
+export function worktreeParent({ location, worktree_dir, home, bench_file, trusted, origins }: Omit<MutableRepo, "default_branch" | "remote" | "protected_refs">): string {
   if (worktree_dir === undefined) {
     throw new BenchError("CONFIG_ERROR", "bench doesn't know where to put worktrees for this repo: worktree_dir isn't set.", {
       hint: location.bare

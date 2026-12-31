@@ -4,7 +4,7 @@ import { knownAgentNames } from "../agents/registry.ts";
 import { checkDependencies, extendMembers, listSettings } from "../config/layers.ts";
 import { checkHomeAgents, checkLayout, type GlobalConfig, type NamedRepo, readBenchFile } from "../config/load.ts";
 import { fieldPath } from "../config/reader.ts";
-import { type BenchFile, DEFAULTS, type MemberConfig } from "../config/schema.ts";
+import { type BenchFile, DEFAULTS, type HomePermissionsConfig, type MemberConfig } from "../config/schema.ts";
 import { BenchError, type ConfigIssue } from "../core/errors.ts";
 import { describeReadError, isInside, readOptionalFile } from "../core/files.ts";
 import type { Git } from "../git/exec.ts";
@@ -48,6 +48,7 @@ export interface LoadedHome {
   members: MemberConfig[];
   allowed_agents?: string[];
   default_agent?: string;
+  permissions?: HomePermissionsConfig;
   issues: ConfigIssue[];
   /** Settings of its [repos.<name>] entry that its .bench.toml replaces. */
   warnings: string[];
@@ -224,8 +225,8 @@ export function loadHomes(workspace: Workspace): Promise<LoadedHome[]> {
       home.issues.push(...bench.issues, ...bench.name_issues);
       home.warnings.push(...describeOverrides(findEntry(config, location), bench));
       if (bench.file.home !== undefined) {
-        const { allowed_agents, default_agent } = bench.file.home;
-        Object.assign(home, { allowed_agents, default_agent });
+        const { allowed_agents, default_agent, permissions } = bench.file.home;
+        Object.assign(home, { allowed_agents, default_agent, permissions });
         home.members = extendMembers(bench.file.home.members, extension);
         for (const { member, message } of checkDependencies(home.members, bench.issues.length === 0)) {
           home.issues.push({ file: member.source, field: memberField(home, member, "depends_on"), message });

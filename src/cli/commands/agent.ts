@@ -5,12 +5,14 @@ import { isSafeId, SAFE_ID_RULE } from "../../core/names.ts";
 import { readSessionId, resolveSession } from "../../sessions/resolve.ts";
 import { recordRun } from "../../sessions/runs.ts";
 import { sessionPath } from "../../sessions/store.ts";
+import { checkSessionHome, findHome } from "../../sessions/lifecycle.ts";
+import { buildSessionPolicy, compilePolicy } from "../../sessions/permissions.ts";
 import { planSwap, runSwap, type SwapPlan, type SwapRequest } from "../../sessions/swap.ts";
 import type { FlagValues } from "../args.ts";
 import { type CommandInput, type CommandResult, defineCommand } from "../command.ts";
 import { type Field, formatArgv, formatBlock, formatNotes, formatOutcome, plural } from "../format.ts";
 import type { Style } from "../style.ts";
-import { configuredMux, MUX_FLAGS } from "./session-shared.ts";
+import { configuredMux, MUX_FLAGS, permissionFields } from "./session-shared.ts";
 import { CONFIG_FLAGS, homeWarnings, openGlobalConfig, openWorkspace } from "./shared.ts";
 import { withoutRepeats } from "./wt.ts";
 import { describeBlockers, planFields } from "./wt-shared.ts";
@@ -46,7 +48,7 @@ export const agentSwap = defineCommand({
 });
 
 function describeSwap(style: Style, stateDir: string, request: SwapRequest, plan: SwapPlan): CommandResult {
-  const { record, cwd, agent, handoff, prompt, command, blockers } = plan;
+  const { record, cwd, agent, handoff, prompt, command, permissions, blockers } = plan;
   const { id, home, topic } = record;
   const { active } = record.agent;
   const { mode = null, conversation_id = null } = agent ?? {};
@@ -63,6 +65,8 @@ function describeSwap(style: Style, stateDir: string, request: SwapRequest, plan
       conversation_id,
       handoff,
       prompt,
+      policy_file: permissions?.file?.path ?? null,
+      permission_args: permissions?.args ?? null,
       env: command?.env ?? null,
       argv: command?.argv ?? null,
       ...describeBlockers(blockers),
@@ -71,6 +75,7 @@ function describeSwap(style: Style, stateDir: string, request: SwapRequest, plan
       ["now", active === null ? style.dim("no agent") : style.accent(active)],
       ["conversation", mode === null ? style.warn("unknown") : mode === "fresh" ? "new" : `resumes ${conversation_id}`],
       ["handoff", formatHandoff(style, request, plan)],
+      ...permissionFields(style, permissions),
       ["cwd", cwd],
       ["state file", state_path],
       ...(command === null
@@ -90,6 +95,59 @@ function formatHandoff(style: Style, { no_handoff }: SwapRequest, { handoff, use
   const use = no_handoff ? "skipped, --no-handoff" : uses_handoff && prompt === null ? style.warn("not passed on, the agent takes no prompt") : "the agent reads it first";
   return `${handoff.path} ${formatNotes(style, [plural(handoff.bytes, "byte"), use])}`;
 }
+
+export const agentPermissions = defineCommand({
+  flags: {
+    in: { type: "value", valueName: "home/topic", summary: "Session to look at (default: BENCH_SESSION_ID, then the one of this terminal)" },
+    agent: { type: "value", valueName: "name", summary: "Agent to show the rules of (default: the one of the session)" },
+    ...MUX_FLAGS,
+    ...CONFIG_FLAGS,
+  },
+  args: [],
+  async run(input): Promise<CommandResult> {
+    const { flags, env, cwd, style } = input;
+    if (flags.agent !== undefined && !isSafeId(flags.agent)) throw new BenchError("USAGE_ERROR", `'${flags.agent}' ${SAFE_ID_RULE}.`);
+    const stateDir = resolveStateDir(env, cwd);
+    const { record } = await resolveSession({ stateDir, env, explicit: flags.in, connect: () => configuredMux(input) });
+    const workspace = await openWorkspace(input);
+    const context = { workspace, homes: workspace.homes, stateDir };
+    const target = await findHome(context, record);
+    const [blocker] = checkSessionHome(record, target);
+    if (blocker !== undefined) throw blocker;
+
+    const name = flags.agent ?? record.agent.active ?? target.repo.home?.default_agent ?? workspace.config.default_agent ?? null;
+    const agent = name === null ? null : resolveAgent(name, workspace.config);
+    const { warnings, ...policy } = await buildSessionPolicy(context, record, target);
+    const compiled = agent && compilePolicy(context, record, agent, policy);
+    const { id, home, topic } = record;
+    const others = homeWarnings(workspace.homes.filter((candidate) => candidate.id !== home));
+    return {
+      data: {
+        session: { id, home, topic },
+        ...policy,
+        agent: name,
+        compiled: compiled && { supports_permissions: agent!.connector.supports_permissions, policy_file: compiled.file?.path ?? null, args: compiled.args },
+      },
+      human: formatBlock(style, `Permissions of session ${style.header(id)}`, [
+        ["sources", policy.sources],
+        ["deny_write", policy.deny_write],
+        ["write", policy.write],
+        ["read", policy.read],
+        ["allow_commands", policy.allow_commands.length === 0 ? style.dim("none") : policy.allow_commands],
+        ["ask_commands", policy.ask_commands.length === 0 ? style.dim("none") : policy.ask_commands],
+        ["agent", name === null ? style.dim("none") : style.accent(name)],
+        ...(compiled === null
+          ? []
+          : ([
+              ["takes rules", agent!.connector.supports_permissions ? "yes" : style.warn("no")],
+              ["policy file", compiled.file?.path ?? style.dim("none")],
+              ["arguments", compiled.args.length === 0 ? style.dim("none") : formatArgv(style, compiled.args)],
+            ] satisfies Field[])),
+      ]),
+      warnings: withoutRepeats([...others, ...warnings, ...(compiled?.warnings ?? [])]),
+    };
+  },
+});
 
 /** For the hooks of an agent. bench sets the variables when it launches one in a home session. */
 export const agentRecordRun = defineCommand({

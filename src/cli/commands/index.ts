@@ -1,5 +1,5 @@
 import type { Command } from "../command.ts";
-import { agentRecordRun, agentSwap } from "./agent.ts";
+import { agentPermissions, agentRecordRun, agentSwap } from "./agent.ts";
 import { configShow, configValidate } from "./config.ts";
 import { sessionClose, sessionCloseTab, sessionOpen, sessionOpenTab } from "./session.ts";
 import { sessionAddRepo, sessionDrop, sessionFinish, sessionHandoff, sessionInspect, sessionList, sessionRepair } from "./session-managed.ts";
@@ -29,5 +29,6 @@ export const COMMANDS: ReadonlyMap<string, Command> = new Map<string, Command>([
   ["session open-tab", sessionOpenTab],
   ["session close-tab", sessionCloseTab],
   ["agent swap", agentSwap],
+  ["agent permissions", agentPermissions],
   ["agent record-run", agentRecordRun],
 ]);

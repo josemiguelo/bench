@@ -39,6 +39,11 @@ export function handoffPath(stateDir: string, session: SessionKey): string {
   return join(stateDir, "handoffs", session.home, `${fileName(session)}.md`);
 }
 
+/** The rules bench writes for one agent of a session, for agents that read them from a file. */
+export function policyPath(stateDir: string, session: SessionKey, agent: string): string {
+  return join(stateDir, "policies", session.home, `${fileName(session)}.${agent}.json`);
+}
+
 function fileName(session: SessionKey): string {
   return `${session.topic}.${hashSession(session).slice(0, 8)}`;
 }
@@ -107,16 +112,23 @@ export function requireSessions(stateDir: string): SessionRecord[] {
 
 /** Replaces the session's file in one step, so nobody ever reads half of it. */
 export function writeSession(stateDir: string, record: SessionRecord): void {
-  const path = sessionPath(stateDir, record);
+  writePrivate(sessionPath(stateDir, record), `${JSON.stringify(record, null, 2)}\n`, `the session '${record.id}'`);
+}
+
+/** Replaces a policy file in one step. An agent that runs already keeps the rules it read. */
+export function writePolicyFile(path: string, content: string): void {
+  writePrivate(path, content, "the permissions of the agent");
+}
+
+function writePrivate(path: string, content: string, what: string): void {
   const dir = dirname(path);
   const temporary = join(dir, `.${randomUUID()}.tmp`);
   const save = (): void => {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    for (const own of [dirname(dir), dir]) chmodSync(own, 0o700);
+    makePrivate(dir);
     try {
       const file = openSync(temporary, "wx", 0o600);
       try {
-        writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+        writeFileSync(file, content);
         fsyncSync(file);
       } finally {
         closeSync(file);
@@ -136,7 +148,7 @@ export function writeSession(stateDir: string, record: SessionRecord): void {
       save();
     }
   } catch (error) {
-    throw new BenchError("STATE_ERROR", `bench can't save the session '${record.id}' in ${dir}: ${(error as Error).message}`, {
+    throw new BenchError("STATE_ERROR", `bench can't save ${what} in ${dir}: ${(error as Error).message}`, {
       hint: "Make that directory writable, or set BENCH_STATE_DIR to another one.",
       cause: error,
     });
@@ -195,10 +207,51 @@ function isMissing(error: unknown): boolean {
   return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
 }
 
-/** Deletes the session's file and handoff, and the directory of its home when that was the last one. */
+/** Creates a directory of a home, and the one it is in, for the user only. */
+function makePrivate(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const own of [dirname(dir), dir]) chmodSync(own, 0o700);
+}
+
+/** Creates the directory of the handoff. A sandboxed agent can write in it, but can't create it. */
+export function createHandoffDir(stateDir: string, session: SessionKey): void {
+  const dir = dirname(handoffPath(stateDir, session));
+  try {
+    makePrivate(dir);
+  } catch (error) {
+    throw new BenchError("STATE_ERROR", `bench can't create ${dir} for handoffs: ${(error as Error).message}`, {
+      hint: "Make its parent writable, or set BENCH_STATE_DIR to another directory.",
+      cause: error,
+    });
+  }
+}
+
+/** Deletes the policy files of all agents of a session, and the directory of its home when those were the last ones. */
+export function clearPolicies(stateDir: string, session: SessionKey): void {
+  const dir = dirname(policyPath(stateDir, session, ""));
+  try {
+    for (const file of readdirSync(dir)) {
+      if (file.startsWith(`${fileName(session)}.`) && file.endsWith(".json")) rmSync(join(dir, file), { force: true });
+    }
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw new BenchError("STATE_ERROR", `bench can't delete the permissions of '${session.home}/${session.topic}' in ${dir}: ${(error as Error).message}`, {
+      hint: "Make that directory writable, then try again.",
+      cause: error,
+    });
+  }
+  try {
+    rmdirSync(dir);
+  } catch {
+    // It has others, or is gone.
+  }
+}
+
+/** Deletes the session's file, handoff, and policies, and the directory of its home when that was the last one. */
 export function deleteSession(stateDir: string, session: SessionId): void {
   // First, so a handoff that stays never ends up in a later session with the same name.
   clearHandoff(stateDir, session);
+  clearPolicies(stateDir, session);
   const path = sessionPath(stateDir, session);
   try {
     rmSync(path, { force: true });

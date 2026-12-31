@@ -37,7 +37,7 @@ export function resolveAgent(name: string, config: AgentConfig): ResolvedAgent {
   });
 }
 
-export interface AgentLaunch extends Pick<AgentContext, "session_id" | "resume_id" | "prompt"> {
+export interface AgentLaunch extends Pick<AgentContext, "session_id" | "resume_id" | "prompt" | "permission_args"> {
   run_id: string;
   /** For the agent's hooks, which can run without your variables. */
   state_dir?: string;

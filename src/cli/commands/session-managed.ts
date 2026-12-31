@@ -35,7 +35,7 @@ import { type CommandInput, type CommandResult, defineCommand } from "../command
 import { type Field, formatArgv, formatBlock, formatFields, formatNotes, formatOutcome, formatTable, plural } from "../format.ts";
 import type { DocumentedFlags } from "../help.ts";
 import type { Style } from "../style.ts";
-import { chooseMux, configuredMux, describeLayout, describeSpacePlan, type LAYOUT_FLAGS, MUX_FLAGS, spacePlanFields } from "./session-shared.ts";
+import { chooseMux, configuredMux, describeLayout, permissionFields, describeSpacePlan, type LAYOUT_FLAGS, MUX_FLAGS, spacePlanFields } from "./session-shared.ts";
 import { CONFIG_FLAGS, homeWarnings, openGlobalConfig, openWorkspace, type REPO_FLAGS } from "./shared.ts";
 import { formatStatus, summarize, withoutRepeats } from "./wt.ts";
 import { commitField, describeMerge, describeMergePlan, mergeFields } from "./wt-merge.ts";
@@ -123,15 +123,15 @@ async function describePlan(style: Style, stateDir: string, mux: MuxConnector | 
       ["reads", home_repo.reading_cwd ?? style.warn("unknown")],
       ["state file", state_path],
       ...(space === null ? ([["space", style.dim("none, --no-mux-space")]] satisfies Field[]) : spacePlanFields(style, space)),
-      ...(agent === null ? [] : ([["agent", formatAgentPlan(style, agent, mux !== null)]] satisfies Field[])),
+      ...(agent === null ? [] : ([["agent", formatAgentPlan(style, agent, mux !== null)], ...(mux === null ? [] : permissionFields(style, plan.permissions))] satisfies Field[])),
       ...planFields(style, [], blockers),
     ]),
-    warnings: check.warnings,
+    warnings: [...check.warnings, ...(agent === null || mux === null ? [] : (plan.permissions?.warnings ?? []))],
   };
 }
 
-function describeAgentPlan({ layout }: SessionPlan, { name, mode, conversation_id }: AgentPlan) {
-  return { name, mode, conversation_id, argv: layout?.tabs.find(({ role }) => role === "agent")?.argv ?? null };
+function describeAgentPlan({ layout, permissions }: SessionPlan, { name, mode, conversation_id }: AgentPlan) {
+  return { name, mode, conversation_id, argv: layout?.tabs.find(({ role }) => role === "agent")?.argv ?? null, policy_file: permissions?.file?.path ?? null, permission_args: permissions?.args ?? null };
 }
 
 function formatAgentPlan(style: Style, { name, mode, conversation_id }: AgentPlan, launches: boolean): string {

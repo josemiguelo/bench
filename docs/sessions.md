@@ -178,7 +178,7 @@ That checkout also has to be clean for a new session, and for a new space. Untra
 
 bench never fetches or pulls. If the checkout is behind the default branch of the repo's [`remote`](config.md#repo-settings) as of your last fetch, you get a warning.
 
-**Opening it again** shows its space, or creates a new one if you closed it. The session keeps the commit it started from. In a new space, its agent [goes back to its conversation](agents.md#conversations).
+**Opening it again** shows its space, or creates a new one if you closed it. The session keeps the commit it started from. In a new space, its agent [goes back to its conversation](agents.md#conversations). It gets [permissions](agents.md#permissions) that protect the checkout all sessions read.
 
 **Whose space it is.** bench finds the space by the id it saved. It shows or closes it only if the name, directory, and machine are still the ones it opened, too. Otherwise, and when another space already has the name, it stops with `MUX_CONFLICT`.
 
@@ -347,7 +347,7 @@ bench session drop hq/search
 bench session drop hq/search --keep-worktrees   # only forget the session
 ```
 
-`drop` discards a session without merging anything. It removes the worktree of each repo in it, also the ones you [adopted](#adopt-a-worktree), then deletes the session with its [handoff](agents.md#handoffs), and closes its space last. `--plan` marks adopted worktrees. The branches stay.
+`drop` discards a session without merging anything. It removes the worktree of each repo in it, also the ones you [adopted](#adopt-a-worktree), then deletes the session with its [handoff](agents.md#handoffs) and [permissions](agents.md#permissions), and closes its space last. `--plan` marks adopted worktrees. The branches stay.
 
 | Flag | Effect |
 | --- | --- |
@@ -373,6 +373,7 @@ In `$BENCH_STATE_DIR`, `$XDG_STATE_HOME/bench`, or `~/.local/state/bench`:
 | --- | --- |
 | `sessions/<home>/<topic>.<hash>.json` | The session. Only you can read it. The hash keeps apart names that differ only in case |
 | `handoffs/<home>/<topic>.<hash>.md` | The [handoff](agents.md#handoffs), if an agent wrote one. bench doesn't set its permissions |
+| `policies/<home>/<topic>.<hash>.<agent>.json` | The [permissions](agents.md#permissions) an agent got last. Dropping or finishing the session deletes them |
 | `locks/` | Locks, one per session. Other sessions stay free |
 
 bench replaces a session file in one step, and never changes one it can't read: that is a `STATE_ERROR`. So is a file with a field bench doesn't know.

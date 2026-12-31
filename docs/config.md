@@ -274,6 +274,7 @@ depends_on = ["app", "lib"]
 | `members` | table | none | One table per member |
 | `allowed_agents` | list of names | any agent | The only [agents](agents.md#which-agent) the home's sessions can run. At least one |
 | `default_agent` | string | your global one | Agent for the home's sessions. Has to be in `allowed_agents`, if that is set |
+| `permissions` | table | none | More [permissions](#permissions-of-a-home) for the home's agents |
 
 bench has to know every agent the home names: built in, or in your `[agents]`. Otherwise it is a `CONFIG_ERROR` for the `config` commands and for a session that needs an agent, and a warning when you only work on the repo.
 
@@ -288,6 +289,28 @@ Each member:
 | `depends_on` | list of names | `[]` | Members that `finish` merges before this one |
 
 The names in `depends_on` have to be members of the same home, from `.bench.toml` or an extension. A member that depends on itself, also through others, is a config error.
+
+### Permissions of a home
+
+bench keeps the agents of a home's sessions [out of the checkouts they share](agents.md#permissions). `[home.permissions]` adds to that. Every field is optional:
+
+```toml
+[home.permissions]
+read = ["~/notes"]
+write = ["~/.cache/app"]
+deny_write = ["~/notes/archive"]
+allow_commands = ["bun test"]
+ask_commands = ["git push"]
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `read`, `write` | list of paths | What agents can read and change, with everything below it |
+| `deny_write` | list of paths | What they can't change. Wins over `write`, also for a path inside of it |
+| `allow_commands` | list of strings | How a command starts that they can run without asking |
+| `ask_commands` | list of strings | How a command starts that they have to ask for |
+
+Paths are absolute or start with `~/`. Not every agent [supports commands](agents.md#permissions). Like the rest of a session, this needs a [trusted](#trust) home.
 
 List your homes in the global config, so bench can find them and their members by name from anywhere:
 

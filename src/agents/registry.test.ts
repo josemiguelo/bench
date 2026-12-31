@@ -1,14 +1,15 @@
-import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { NamedAgent } from "../config/schema.ts";
+import { makeScratch, writeFiles } from "../testing/git-fixture.ts";
 import { BUILTIN_AGENTS, knownAgentNames, managedArgv, resolveAgent, standaloneArgv } from "./registry.ts";
 
 const agent = (name: string, command?: string[]): NamedAgent => ({ name, command, source: "/config.toml" });
 const session = { id: "hq/foo", home: "hq", topic: "foo" };
 const parse = (name: string, payload: unknown) => resolveAgent(name, { agents: [] }).connector.parseHookPayload!(payload);
 /** The command without its variables. */
-const managed = (name: string, ids: { session_id?: string; resume_id?: string; prompt?: string }, agents: NamedAgent[] = []) =>
+const managed = (name: string, ids: { session_id?: string; resume_id?: string; prompt?: string; permission_args?: string[] }, agents: NamedAgent[] = []) =>
   managedArgv(resolveAgent(name, { agents }), session, { run_id: "r1", session_id: null, resume_id: null, ...ids }).slice(6);
 
 describe("resolveAgent", () => {
@@ -81,6 +82,80 @@ describe("hook payloads", () => {
   });
 });
 
+describe("permissions", () => {
+  const dir = makeScratch("bench-policy-");
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const policy = { read: ["/r", "/w"], write: ["/w", "/a b"], deny_write: ["/w/main"], allow_commands: ["git status"], ask_commands: ["git push"] };
+  const policy_path = "/state/p.json";
+  const compile = (name: string, more: Partial<typeof policy> = {}, home_dir: string | undefined = dir) =>
+    resolveAgent(name, { agents: [] }).connector.compilePermissions!({ ...policy, ...more }, { policy_path, home_dir });
+  const rules = (name: string, more?: Partial<typeof policy>) => {
+    const { args, file, warnings } = compile(name, more);
+    expect({ args, path: file!.path, warnings }).toEqual({ args: ["--settings", policy_path], path: policy_path, warnings: [] });
+    return JSON.parse(file!.content);
+  };
+
+  test("of claude use '//', which is how its rules write an absolute path", () => {
+    expect(rules("claude")).toEqual({
+      permissions: {
+        allow: ["Read(//r/**)", "Read(//w/**)", "Edit(//w/**)", "Edit(//a b/**)", "Bash(git status:*)"],
+        ask: ["Bash(git push:*)"],
+        deny: ["Edit(//w/main/**)"],
+      },
+    });
+    expect(rules("claude", { ask_commands: [] }).permissions.ask).toBeUndefined();
+    writeFiles(dir, { "one.txt": "" });
+    expect(rules("claude", { deny_write: [join(dir, "one.txt")] }).permissions.deny).toEqual([`Edit(/${dir}/one.txt)`]);
+  });
+
+  test("of agy add to your own rules", () => {
+    const own = join(dir, ".gemini", "antigravity-cli");
+    const mine = { allow: ["read_file(/r)", "write_file(/w)", "write_file(/a b)", "command(git status)"], ask: ["command(git push)"], deny: ["write_file(/w/main)"] };
+    mine.allow.splice(1, 0, "read_file(/w)");
+    expect(rules("agy")).toEqual({ permissions: mine });
+    writeFiles(own, { "settings.json": JSON.stringify({ model: "x", permissions: { allow: ["read_file(/r)", "command(ls)"], deny: ["command(rm)"] } }) });
+    expect(rules("agy")).toEqual({
+      permissions: { allow: ["read_file(/r)", "command(ls)", ...mine.allow.slice(1)], ask: mine.ask, deny: ["command(rm)", ...mine.deny] },
+    });
+    for (const text of ["{", "[]", '{"permissions":[]}', '{"permissions":{"deny":"x"}}']) {
+      writeFiles(own, { "settings.json": text });
+      expect(() => compile("agy")).toThrow(expect.objectContaining({ code: "CONFIG_ERROR", message: expect.stringContaining("settings.json") }));
+    }
+  });
+
+  test("of codex are a table in the command, where what is denied comes last, with the directory it starts in", () => {
+    const { args, file, warnings } = compile("codex", { read: ["/r", "/w", "/same"], write: ["/w", '/a "b"', "/same"], deny_write: ["/w/main", "/same"] });
+    expect(args.slice(0, 3)).toEqual(["-c", "default_permissions=bench", "-c"]);
+    expect(args[3]).toBe(
+      'permissions.bench={ extends = ":workspace", filesystem = { "/r" = "read", "/w" = "write", "/a \\"b\\"" = "write", ":workspace_roots" = "read", "/w/main" = "read", "/same" = "read" } }',
+    );
+    expect((Bun.TOML.parse(args[3]!) as { permissions: { bench: { filesystem: object } } }).permissions.bench.filesystem).toHaveProperty('/a "b"', "write");
+    expect(file).toBeNull();
+    expect(warnings).toEqual([expect.stringContaining("git status, git push")]);
+    expect(compile("codex", { allow_commands: [], ask_commands: [] }).warnings).toEqual([]);
+  });
+
+  test("never contain a path that would be a pattern", () => {
+    for (const path of ["/a*", "/a?", "/[a]", "/a\\b", "/a\nb"]) {
+      for (const name of ["claude", "agy"]) expect(() => compile(name, { deny_write: [path] })).toThrow(expect.objectContaining({ code: "CONFIG_ERROR" }));
+    }
+  });
+
+  test("come before everything else in the command", () => {
+    const permission_args = ["-p", "x"];
+    for (const name of BUILTIN_AGENTS) {
+      const base = standaloneArgv(resolveAgent(name, { agents: [] }));
+      for (const ids of [{ session_id: "s1" }, { resume_id: "c1" }]) {
+        const argv = managed(name, { ...ids, prompt: "go", permission_args });
+        expect(argv).toEqual([...base, ...permission_args, ...managed(name, { ...ids, prompt: "go" }).slice(base.length)]);
+      }
+    }
+    const custom = resolveAgent("mine", { agents: [agent("mine", ["mine"])] }).connector;
+    expect([custom.supports_permissions, custom.compilePermissions]).toEqual([false, undefined]);
+    expect(managed("mine", { permission_args }, [agent("mine", ["mine"])])).toEqual(["mine"]);
+  });
+});
+
 describe("isolation", () => {
   const src = join(import.meta.dir, "..");
   const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter(
@@ -90,7 +165,7 @@ describe("isolation", () => {
 
   test("only the connectors know the flags and fields of an agent", () => {
     // bench has a flag '--conversation-id' of its own.
-    expect(outside(/--session-id|--conversation(?!-id)|--no-daemon|--prompt-interactive|conversationId/)).toEqual([]);
+    expect(outside(/--session-id|--conversation(?!-id)|--no-daemon|--prompt-interactive|conversationId|--settings|default_permissions|\b(read_file|write_file|Read|Edit)\(/)).toEqual([]);
   });
 
   test("only the registry imports the connectors, and agents know nothing about sessions or multiplexers", () => {
