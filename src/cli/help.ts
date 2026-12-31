@@ -68,6 +68,13 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       "close-tab": "Close a tab",
     },
   },
+  {
+    name: "agent",
+    summary: "Connect coding agents to your sessions",
+    commands: {
+      "record-run": "Record a provider's conversation ID for the active session run",
+    },
+  },
 ];
 
 export function findGroup(name: string): CommandGroup | undefined {

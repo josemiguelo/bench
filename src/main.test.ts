@@ -59,7 +59,7 @@ default_branch = "custom"
 hooks.post_add = [{ name = "install", argv = ["bun", "install"], timeout_ms = 60000 }]
 `,
   "config.local.toml": `
-default_agent = "alpha"
+default_agent = "codex"
 
 [home_extensions.hq.members.extra]
 path = "/srv/extra"
@@ -80,11 +80,17 @@ async function run(...argv: string[]) {
 }
 
 async function runIn(cwd: string, env: Env, ...argv: string[]) {
+  return runWith("", cwd, env, ...argv);
+}
+
+/** With something on stdin. */
+async function runWith(stdin: string, cwd: string, env: Env, ...argv: string[]) {
   let stdout = "";
   let stderr = "";
   const io = {
     stdout: (text: string) => void (stdout += text),
     stderr: (text: string) => void (stderr += text),
+    readStdin: async () => stdin,
   };
   const exitCode = await runCli(argv, io, env, cwd);
   return { exitCode, stdout, stderr };
@@ -108,6 +114,7 @@ describe("help and version", () => {
       ["config", ["show", "validate"]],
       ["wt", ["list", "show", "add", "merge", "remove"]],
       ["session", ["list", "inspect", "open", "add-repo", "repair", "close", "finish", "drop", "open-tab", "close-tab"]],
+      ["agent", ["record-run"]],
     ]);
   });
 
@@ -214,11 +221,10 @@ describe("errors", () => {
 
   test.each([
     ...["handoff", "agent"].map((command) => ["session", command]),
-    ["agent"],
     ["agent", "swap"],
     ["agent", "permissions"],
   ])("doesn't know '%s %s', also not its help", async (...argv) => {
-    const known = argv[0] === "agent" ? "agent" : argv.join(" ");
+    const known = argv.join(" ");
     for (const extra of [[], ["--help"]]) {
       const { exitCode, stdout, stderr } = await run(...argv.filter(Boolean), ...extra);
       expect({ exitCode, stdout }).toEqual({ exitCode: 2, stdout: "" });
@@ -251,7 +257,7 @@ describe("config", () => {
   merge_strategy: ff-only (the default)
   default_layout: dev (from ${VALID}/config.toml)
   mux:            none
-  default_agent:  alpha (from ${VALID}/config.local.toml)
+  default_agent:  codex (from ${VALID}/config.local.toml)
   trusted_roots:
     ${hq.path}
 
@@ -264,6 +270,8 @@ Homes:
       /srv/extra: extra (from ${VALID}/config.local.toml)
     bench_file: ${HQ_FILE}
     source:     ${VALID}/config.toml
+
+Agents: none
 
 Layouts:
   dev
@@ -1759,11 +1767,6 @@ ${extra}`,
 
   describe("a tab with role = 'agent'", () => {
     const ROLE = '[layouts.ai]\ntabs = [{ name = "helper", role = "agent", focus = true }, { name = "agent" }]\n';
-    const blocker = {
-      code: "NOT_IMPLEMENTED",
-      message: "Launching tabs with role = 'agent' isn't implemented yet.",
-      hint: "Use a literal command or plain shell tab until agent launching is implemented.",
-    };
 
     test("shows in the config", async () => {
       const { repo, env, call } = setUp(ROLE);
@@ -1782,34 +1785,33 @@ ${extra}`,
       });
     });
 
-    test("is planned, but blocks", async () => {
-      const { repo, fake, env, call } = setUp(ROLE);
-      const argv = ["session", "open", "feature", "--layout", "ai", "--plan"];
-      const { exitCode, stdout } = await runIn(repo.path, env, ...argv);
+    test("is planned with its command, and launches it", async () => {
+      const { repo, fake, env, call, feature } = setUp(ROLE);
+      const argv = ["session", "open", "feature", "--layout", "ai"];
+      const { exitCode, stdout } = await runIn(repo.path, env, ...argv, "--plan");
       expect(exitCode).toBe(0);
       expect(stdout).toContain(`  tabs:
-    helper: role agent (claude) focus
+    helper: role agent (claude) ["claude"] focus
     agent: shell
-  can proceed: ✖ no
-  blockers:
-    ✖ NOT_IMPLEMENTED: ${blocker.message}
+  can proceed: ✔ yes
 `);
-      expect(await call(repo.path, ...argv)).toMatchObject({
-        exitCode: 0,
-        ok: true,
-        data: {
-          can_proceed: false,
-          blockers: [blocker],
-          space: {
-            action: "create",
-            layout: { name: "ai", agent: "claude" },
-            tabs: [{ name: "helper", argv: null, role: "agent", focus: true }, { name: "agent", argv: null, role: null, focus: false }],
-          },
+      expect((await call(repo.path, ...argv, "--plan")).data).toMatchObject({
+        can_proceed: true,
+        blockers: [],
+        space: {
+          action: "create",
+          layout: { name: "ai", agent: "claude" },
+          tabs: [{ name: "helper", argv: ["claude"], role: "agent", focus: true }, { name: "agent", argv: null, role: null, focus: false }],
         },
       });
-      fake.fail({ ls: { stderr: "no window" } });
-      expect((await call(repo.path, ...argv)).data.blockers).toMatchObject([blocker, { code: "MUX_ERROR" }]);
       expect(fake.changes).toEqual([]);
+
+      expect(await call(repo.path, ...argv)).toMatchObject({ ok: true, data: { space: { action: "created", layout: { agent: "claude" }, tabs: [{ name: "helper" }, { name: "agent" }] } } });
+      // Only the agent: bench keeps no record of it, so it gets no variables.
+      expect(fake.changes[0]).toContain('["claude"]');
+      const custom = await call(repo.path, "session", "open", "--cwd", feature, "--name", "x", "--layout", "ai", "--agent", "codex", "--config-dir", writeConfig(`custom-${count}`, { "config.toml": `${ROLE}[agents.codex]\ncommand = ["my codex", "-v"]\n` }));
+      expect(custom.ok).toBe(true);
+      expect(fake.changes.some((change) => change.includes('["my codex","-v"]'))).toBe(true);
     });
 
     test("runs the agent from --agent, or else default_agent", async () => {
@@ -1817,12 +1819,13 @@ ${extra}`,
       const open = (...argv: string[]) => call(repo.path, "session", "open", ...argv, "--plan");
       expect((await open("feature", "--layout", "ai", "--agent", "codex")).data.space.layout.agent).toBe("codex");
       const human = await runIn(repo.path, env, "session", "open", "feature", "--layout", "ai", "--agent", "codex", "--plan");
-      expect(human.stdout).toContain("    helper: role agent (codex) focus\n");
+      expect(human.stdout).toContain('    helper: role agent (codex) ["codex", "--no-daemon"] focus\n');
       expect((await open("feature")).data.space.layout).toMatchObject({ name: "dev", agent: null });
 
       const noDefault = { ...env, BENCH_CONFIG_DIR: writeConfig(`no-default-${count}`, { "config.toml": ROLE }) };
-      const unset = await runIn(repo.path, noDefault, "session", "open", "feature", "--layout", "ai", "--plan");
+      const unset = await runIn(repo.path, noDefault, "session", "open", "--cwd", feature, "--layout", "ai", "--plan");
       expect(unset.stdout).toContain("    helper: role agent focus\n");
+      expect(unset.stdout).toContain("✖ CONFIG_ERROR: ");
 
       for (const target of [["feature"], ["--cwd", feature], ["feature", "--layout", "plain"]]) {
         for (const plan of [[], ["--plan"]]) {
@@ -1838,13 +1841,17 @@ ${extra}`,
       expect(fake.changes).toEqual([]);
     });
 
-    test("stops open before it asks the multiplexer anything", async () => {
+    test("stops open before it asks the multiplexer anything, when bench can't tell what to run", async () => {
       const { repo, env, call, feature } = setUp(ROLE);
-      for (const target of [["feature"], ["--cwd", feature]]) {
-        expect(await call(repo.path, "session", "open", ...target, "--layout", "ai")).toMatchObject({ exitCode: 1, ok: false, error: blocker });
+      const unset = writeConfig(`unset-${count}`, { "config.toml": ROLE });
+      for (const target of [["feature", "--repo", repo.path], ["--cwd", feature]]) {
+        const open = (...argv: string[]) => call(repo.path, "session", "open", ...target, "--layout", "ai", ...argv);
+        expect(await open("--agent", "nope")).toMatchObject({ exitCode: 1, ok: false, error: { code: "UNKNOWN_AGENT", hint: expect.stringContaining("agy, claude, codex") } });
+        expect(await open("--config-dir", unset)).toMatchObject({ exitCode: 1, ok: false, error: { code: "CONFIG_ERROR", hint: expect.stringContaining("default_agent") } });
       }
       // The fake logs every call, also the ones that only read.
       expect(existsSync(join(env.BENCH_HERDR_APP, "..", "calls.jsonl"))).toBe(false);
+      expect((await call(repo.path, "session", "open", "feature", "--layout", "ai", "--agent", "nope", "--plan")).data).toMatchObject({ can_proceed: false, blockers: [{ code: "UNKNOWN_AGENT" }] });
     });
 
     test("needs trust in a repo's own layout", async () => {
@@ -2174,7 +2181,8 @@ tabs = [{ name = "agent", role = "agent" }]
       session: {
         ...{ id: "hq/foo", home: "hq", topic: "foo" },
         home_repo: { path: repo.path, default_branch: "main", reading_cwd: cwd, base_oid: git(cwd, "rev-parse", "HEAD") },
-        space: { mux: "herdr", space_id: "sp1", space_name: "hq/foo" },
+        space: { mux: "herdr", space_id: "sp1", space_name: "hq/foo", agent_tab_id: null },
+        agent: { active: null, runs: {} },
         members: [],
         created_at: expect.any(String),
         updated_at: expect.any(String),
@@ -2185,6 +2193,7 @@ tabs = [{ name = "agent", role = "agent" }]
         tabs: [{ id: "tb1", name: "edit" }, { id: "tb2", name: "sh" }],
         layout: { name: "dev", source: expect.stringContaining("config.toml"), agent: null },
       },
+      agent: null,
     });
     expect(await Bun.file(path("foo")).json()).toEqual({ version: 1, ...session });
     expect((await runIn(scratch, env, "session", "open", "foo", "--home", "hq")).stdout).toBe(`✔ Found session 'hq/foo' already open
@@ -2230,21 +2239,23 @@ tabs = [{ name = "agent", role = "agent" }]
         layout: { name: null, source: null, agent: null },
         tabs: [{ name: "shell", argv: null, role: null, focus: true }],
       },
+      agent: null,
       can_proceed: true,
       blockers: [],
     });
     expect((await open("foo", "--plan", "--no-mux-space")).data).toMatchObject({ space: null, can_proceed: true });
     expect((await open("main", "--plan")).data).toMatchObject({ can_proceed: false, blockers: [{ code: "PROTECTED_REF" }] });
     expect((await open("foo", "--plan", "--layout", "ai", "--agent", "codex")).data).toMatchObject({
-      space: { layout: { agent: "codex" }, tabs: [{ role: "agent", argv: null }] },
-      can_proceed: false,
-      blockers: [{ code: "NOT_IMPLEMENTED" }],
+      space: { layout: { agent: "codex" }, tabs: [{ role: "agent", argv: expect.arrayContaining(["BENCH_RUN_ID=<new-uuid>", "codex", "--no-daemon"]) }] },
+      agent: { name: "codex", mode: "fresh", conversation_id: null, argv: expect.arrayContaining(["codex"]) },
+      can_proceed: true,
     });
+    expect((await open("foo", "--plan", "--layout", "ai")).data).toMatchObject({ agent: null, can_proceed: false, blockers: [{ code: "CONFIG_ERROR" }] });
     fake.fail({ ls: { stderr: "no window" } });
     expect((await open("foo", "--plan")).data).toMatchObject({ space: { action: "unknown" }, can_proceed: false, blockers: [{ code: "MUX_ERROR" }] });
     expect((await runIn(scratch, env, "session", "open", "foo", "--home", "hq", "--plan")).stdout).toContain("can proceed: ✖ no");
     expect(existsSync(state)).toBe(false);
-    expect(await open("foo", "--layout", "ai")).toMatchObject({ exitCode: 1, error: { code: "NOT_IMPLEMENTED" } });
+    expect(await open("foo", "--layout", "ai")).toMatchObject({ exitCode: 1, error: { code: "CONFIG_ERROR" } });
     expect(existsSync(join(state, "sessions"))).toBe(false);
     expect(fake.changes).toEqual([]);
     expect(snapshot(repo.path)).toEqual(before);
@@ -2394,11 +2405,11 @@ tabs = [{ name = "agent", role = "agent" }]
   test("close-tab closes extra tabs of a session, but never the last one", async () => {
     const { fake, call, open, path } = setUp();
     await open("foo", "--layout", "dev");
+    // Any tab could be the agent's of a session bench can't read.
     writeFileSync(path("bad"), "{");
-    // With more tabs left, the space stays, so it doesn't matter whose it is.
-    expect((await call("close-tab", "--space", "hq/foo", "--name", "edit")).data.closed).toBe(true);
-    expect((await call("close-tab", "--id", "tb2")).error.code).toBe("STATE_ERROR");
+    expect((await call("close-tab", "--space", "hq/foo", "--name", "edit")).error.code).toBe("STATE_ERROR");
     rmSync(path("bad"));
+    expect((await call("close-tab", "--space", "hq/foo", "--name", "edit")).data.closed).toBe(true);
     const refusal = { code: "MANAGED_SESSION", hint: "Run 'bench session close --in hq/foo'." };
     for (const argv of [["--id", "tb2"], ["--space", "hq/foo", "--name", "sh"]]) {
       expect(await call("close-tab", ...argv)).toMatchObject({ exitCode: 1, error: refusal });
@@ -2934,6 +2945,130 @@ describe("session drop", () => {
     expect(readdirSync(join(state, "locks"))).toEqual([]);
     expect([path, ...paths].filter((file) => existsSync(file))).toEqual([]);
     expect(fake.changes.at(-1)).toContain("space.close");
+  });
+});
+
+describe("agents", () => {
+  let count = 0;
+  /** A trusted home `hq` whose sessions get an agent and a shell. */
+  const setUp = (extra = "") => {
+    const dir = join(scratch, `agents-${++count}`);
+    const home = createHome(join(dir, "hq"), '[home]\nallowed_agents = ["agy", "codex", "claude"]\ndefault_agent = "codex"\n');
+    const config = writeConfig(`agents-${count}-config`, {
+      "config.toml": `trusted_roots = ["${dir}"]\ndefault_layout = "ai"\n${extra}\n[homes]\nhq = "${home.path}"\n[layouts.ai]\ntabs = [{ name = "helper", role = "agent" }, { name = "sh" }]\n`,
+    });
+    const fake = new FakeHerdr(join(dir, "herdr"));
+    const state = join(dir, "state");
+    const env = { ...ENV, ...fake.env, BENCH_MUX: "herdr", BENCH_CONFIG_DIR: config, BENCH_STATE_DIR: state };
+    const call = async (...argv: string[]) => {
+      const { exitCode, stdout } = await runIn(scratch, env, ...argv, "--json");
+      return { exitCode, ...JSON.parse(stdout) };
+    };
+    const open = (topic: string, ...argv: string[]) => call("session", "open", topic, "--home", "hq", ...argv);
+    /** The argv of the agent bench launched last. */
+    const launched = (): string[] => {
+      const change = fake.changes.findLast(([, , command]) => command === "space.new")!;
+      return JSON.parse(change.find((arg) => arg.startsWith("["))!);
+    };
+    /** Runs the agent's hook with the variables it got. */
+    const hook = async (argv: string[], payload: unknown, ...flags: string[]) => {
+      const variables = Object.fromEntries(argv.filter((arg) => arg.startsWith("BENCH_")).map((arg) => arg.split("=", 2)));
+      const text = typeof payload === "string" ? payload : JSON.stringify(payload);
+      const { exitCode, stdout } = await runWith(text, scratch, { ...ENV, BENCH_CONFIG_DIR: config, BENCH_STATE_DIR: undefined, ...variables }, "agent", "record-run", ...flags, "--json");
+      return { exitCode, ...JSON.parse(stdout) };
+    };
+    return { config, env, state, fake, call, open, launched, hook };
+  };
+
+  test.each([
+    ["codex", (id: string) => ({ session_id: id }), ["codex", "--no-daemon", "resume"]],
+    ["agy", (id: string) => ({ conversationId: id, rootConversationId: id }), ["agy", "--conversation"]],
+  ])("%s reports its conversation from a hook, and each topic goes back to its own", async (agent, payload, resume) => {
+    const { call, open, launched, hook } = setUp();
+    for (const topic of ["a", "b"]) {
+      expect((await open(topic, "--agent", agent)).data.agent).toMatchObject({ name: agent, mode: "fresh", conversation_id: null });
+      expect(await hook(launched(), payload(`conv-${topic}`))).toMatchObject({
+        exitCode: 0,
+        data: { session: { id: `hq/${topic}` }, agent, conversation_id: `conv-${topic}`, confirmed_at: expect.any(String), already_confirmed: false },
+      });
+    }
+    for (const topic of ["a", "b"]) expect((await call("session", "close", "--in", `hq/${topic}`)).ok).toBe(true);
+    for (const topic of ["b", "a"]) {
+      expect((await open(topic)).data.agent).toMatchObject({ name: agent, mode: "resume", conversation_id: `conv-${topic}` });
+      expect(launched().slice(-resume.length - 1)).toEqual([...resume, `conv-${topic}`]);
+    }
+  });
+
+  test("record-run refuses what isn't this run's conversation", async () => {
+    const { env, call, open, launched, hook } = setUp();
+    await open("a", "--agent", "agy");
+    const argv = launched();
+    const inspect = async () => (await runIn(scratch, env, "session", "inspect", "hq/a")).stdout;
+    expect(await inspect()).toContain("  agent:      agy\n  runs:\n    agy: conversation unknown (not confirmed by the agent yet, started ");
+    expect(await hook(argv, { conversationId: "child", rootConversationId: "root" })).toMatchObject({ exitCode: 1, error: { code: "STATE_ERROR", hint: expect.stringContaining("subagent") } });
+    expect(await hook(argv, { conversationId: "c1" }, "--run-id", "other")).toMatchObject({ exitCode: 1, error: { code: "STATE_ERROR" } });
+    for (const payload of ["", "nope"]) expect(await hook(argv, payload)).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    expect((await call("session", "inspect", "hq/a")).data.session.agent.runs.agy.conversation_id).toBeNull();
+
+    expect((await hook(argv, { conversationId: "c1" })).ok).toBe(true);
+    expect(await hook(argv, { conversationId: "c1" })).toMatchObject({ exitCode: 0, data: { already_confirmed: true } });
+    expect(await hook(argv, { conversationId: "c2" })).toMatchObject({ exitCode: 1, error: { code: "STATE_ERROR" } });
+    expect(await inspect()).toContain("    agy: c1 (confirmed, started ");
+
+    await open("b", "--agent", "agy");
+    expect(await hook(launched(), { conversationId: "c1" })).toMatchObject({ exitCode: 1, error: { code: "STATE_ERROR", message: expect.stringContaining("'hq/a'") } });
+  });
+
+  test("record-run takes everything from flags, too, and needs the config only for your own agents", async () => {
+    const { config, state, call, open, launched, hook } = setUp('[agents.mine]\ncommand = ["mine"]');
+    const { run_id } = (await open("a")).data.agent;
+    const flags = ["--session", "hq/a", "--agent", "codex", "--run-id", run_id];
+    expect(await call("agent", "record-run", "--session", "hq/a", "--agent", "codex")).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR", message: "bench needs '--run-id' or BENCH_RUN_ID." } });
+    expect(await call("agent", "record-run", ...flags, "--agent=mine")).toMatchObject({ exitCode: 2 });
+    expect(await call("agent", "record-run", "--session", "hq/a", "--agent", "mine", "--run-id", run_id)).toMatchObject({ exitCode: 2, error: { message: "bench can't read the hooks of 'mine'." } });
+    expect((await call("agent", "record-run", "--session", "hq/a", "--agent", "nope", "--run-id", run_id)).error.code).toBe("UNKNOWN_AGENT");
+    writeFiles(config, { "config.toml": "broken = [" });
+    expect((await hook(launched(), { session_id: "c1" })).ok).toBe(true);
+    expect(await call("agent", "record-run", ...flags, "--conversation-id", "c1")).toMatchObject({ exitCode: 0, data: { already_confirmed: true, state_path: sessionPath(state, { home: "hq", topic: "a" }) } });
+  });
+
+  test("the text of open and its plan say which conversation it is", async () => {
+    const { env, call } = setUp();
+    const text = async (...argv: string[]) => (await runIn(scratch, env, "session", "open", "a", "--home", "hq", ...argv)).stdout;
+    expect(await text("--agent", "claude", "--plan")).toContain("  agent:       claude (new conversation)\n");
+    expect(await text("--agent", "claude")).toContain("  agent:      claude (new conversation)\n");
+    await call("session", "close", "--in", "hq/a");
+    const { conversation_id } = (await call("session", "inspect", "hq/a")).data.session.agent.runs.claude;
+    expect(await text("--plan")).toContain(`  agent:       claude (resumes ${conversation_id})\n`);
+    expect(await text()).toContain(`  agent:      claude (resumed ${conversation_id})\n`);
+    // It is open now, so nothing would launch.
+    expect((await call("session", "open", "a", "--home", "hq", "--plan")).data.agent).toBeNull();
+  });
+
+  test("the config shows your agents, and what a home allows", async () => {
+    const { env } = setUp('[agents.mine]\ncommand = ["mine", "-x"]\n[agents.codex]');
+    const { stdout } = await runIn(scratch, env, "config", "show");
+    expect(stdout).toContain('Agents:\n  mine\n    command: ["mine", "-x"]\n');
+    expect(stdout).toContain("  codex\n    command: the built-in one\n");
+    expect(stdout).toContain("allowed_agents: agy, codex, claude\n    default_agent:  codex\n");
+  });
+
+  test("close-tab refuses the agent's tab, but not the one next to it", async () => {
+    const { call, open } = setUp();
+    await open("a");
+    for (const plan of [["--plan"], []]) {
+      const refused = await call("session", "close-tab", "--id", "tb1", ...plan);
+      expect(plan.length > 0 ? refused.data.blockers[0].code : refused.error.code).toBe("MANAGED_SESSION");
+    }
+    expect((await call("session", "close-tab", "--id", "tb2")).ok).toBe(true);
+  });
+
+  test("record-run reads a real pipe", async () => {
+    const { env, open, launched } = setUp();
+    await open("a");
+    const variables = Object.fromEntries(launched().filter((arg) => arg.startsWith("BENCH_")).map((arg) => arg.split("=", 2)));
+    const child = Bun.spawnSync([...benchCommand(), "agent", "record-run", "--json"], { env: { ...env, ...variables }, stdin: Buffer.from('{"session_id":"piped"}') });
+    expect(JSON.parse(child.stdout.toString())).toMatchObject({ ok: true, data: { conversation_id: "piped" } });
   });
 });
 

@@ -45,23 +45,24 @@ export async function openSpace(mux: MuxConnector, request: SpaceRequest): Promi
 export interface CreateOptions {
   /** What closes the space again, for the hint when only part of it opens. */
   closeCommand: (id: string) => string;
-  /** Called as soon as the space exists, before the rest of its tabs. When it throws, bench stops there. */
-  onCreated?: (id: string) => void;
+  /** Called right after each tab exists, with its place in the layout. The space exists since the first one. When it throws, bench stops there. */
+  onTab?: (space: string, tab: string, index: number) => void;
 }
 
 /** Creates a space with all its tabs. Check first that its name is free. */
-export async function createFullSpace(mux: MuxConnector, request: SpaceRequest, { closeCommand, onCreated }: CreateOptions): Promise<OpenedSpace> {
+export async function createFullSpace(mux: MuxConnector, request: SpaceRequest, { closeCommand, onTab }: CreateOptions): Promise<OpenedSpace> {
   const { name, cwd, tabs, select } = request;
   const [first, ...rest] = tabs;
   if (first === undefined) throw new Error("a layout needs at least one tab");
   // Nothing takes the focus until every tab is there.
   const { id: space, tab } = await mux.createSpace({ name, cwd, tab: { name: first.name, argv: first.argv } });
-  onCreated?.(space);
+  onTab?.(space, tab.id, 0);
   const opened: OpenedSpace = { action: "created", id: space, name, cwd, selected: false, tabs: [{ id: tab.id, name: first.name }] };
   try {
     for (const { name: tabName, argv } of rest) {
       const { id } = await mux.createTab({ space, name: tabName, cwd, argv });
       opened.tabs.push({ id, name: tabName });
+      onTab?.(space, id, opened.tabs.length - 1);
     }
     if (select) {
       const focused = opened.tabs[Math.max(0, tabs.findIndex(({ focus }) => focus))]!;
@@ -132,12 +133,18 @@ function checkMux({ name }: MuxConnector, owned: OwnedSpace): void {
   throw new BenchError("MUX_CONFLICT", `The session's space '${owned.name}' is in ${owned.mux}, not ${name}.`, { hint: `Pass '--mux ${owned.mux}'.` });
 }
 
-/** The spaces of saved sessions: space id to session id. Throws when bench can't read them all, since it then can't tell. */
-export type ManagedSpaces = () => ReadonlyMap<string, string>;
+/** What a saved session has in its space. */
+export interface ManagedSpace {
+  session: string;
+  agent_tab_id: string | null;
+}
 
-function checkNotManaged({ id, name }: MuxSpace, managed: ManagedSpaces | undefined, what: string): void {
-  const session = managed?.().get(id);
-  if (session === undefined) return;
+/** The spaces of saved sessions, by their id. Throws when bench can't read them all, since it then can't tell. */
+export type ManagedSpaces = () => ReadonlyMap<string, ManagedSpace>;
+
+function checkNotManaged({ id, name }: MuxSpace, managed: ManagedSpace | undefined, what: string): void {
+  if (managed === undefined) return;
+  const { session } = managed;
   throw new BenchError("MANAGED_SESSION", `${what} '${name ?? id}' belongs to the session '${session}'.`, {
     hint: `Run 'bench session close --in ${session}'.`,
   });
@@ -239,7 +246,7 @@ export async function planClose(mux: MuxConnector, { id, name, expectCwd, if_ope
     throw notFound(mux, id ?? name!);
   }
   checkLocal(space);
-  checkNotManaged(space, managed, "The space");
+  checkNotManaged(space, managed?.().get(space.id), "The space");
   if (expectCwd !== undefined) checkCwd(space, expectCwd);
   return space;
 }
@@ -259,7 +266,7 @@ export interface CloseTabRequest {
   name?: string;
   /** Accept that there is no such tab or space. Everything else still fails. */
   if_open: boolean;
-  /** Refuse the last tab of these spaces, since the space ends with it. */
+  /** Refuse the agent's tab of these spaces, and the last one, since the space ends with it. */
   managed?: ManagedSpaces;
 }
 
@@ -284,7 +291,9 @@ export async function planCloseTab(
   if (matches.length > 1) throw duplicateTabs(space!, name!, matches, "Pass '--id' to say which one.");
   const [tab] = matches;
   if (space !== undefined && tab !== undefined) {
-    if (space.tabs.length <= 1) checkNotManaged(space, managed, "This is the last tab, and the space");
+    const owner = managed?.().get(space.id);
+    if (space.tabs.length <= 1) checkNotManaged(space, owner, "This is the last tab, and the space");
+    if (owner?.agent_tab_id === tab.id) checkNotManaged(space, owner, "The agent runs in this tab, and the space");
     return { space, tab };
   }
   if (if_open) return undefined;

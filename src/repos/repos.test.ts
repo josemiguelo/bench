@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readGlobalConfig } from "../config/load.ts";
 import { createGit } from "../git/exec.ts";
-import { GIT_ENV, git, makeScratch, RepoFixture, writeFiles } from "../testing/git-fixture.ts";
+import { BUILT_INS, GIT_ENV, git, makeScratch, RepoFixture, writeFiles } from "../testing/git-fixture.ts";
 import { resolveRepo } from "./resolve.ts";
 import { listKnownRepos, locateTarget } from "./target.ts";
 import { loadHomes, type Workspace } from "./workspace.ts";
@@ -23,7 +23,7 @@ function commitBench(repo: RepoFixture, name: string, text: string): void {
 
 function open(cwd: string, config = "", local = ""): Workspace {
   const dir = writeFiles(mkdtempSync(join(scratch, "config-")), { "config.toml": config, "config.local.toml": local });
-  const { value, issues } = readGlobalConfig(dir, scratch, ["herdr"]);
+  const { value, issues } = readGlobalConfig(dir, scratch, BUILT_INS);
   expect(issues).toEqual([]);
   return { config: value, git: createGit(GIT_ENV), cwd, home: scratch };
 }
@@ -445,6 +445,19 @@ describe("homes", () => {
     expect(await check(own("a", "side"), extend("side", "a"))).toEqual([["local", "home_extensions.deps.members.side.depends_on", "dependency cycle: a -> side -> a"]]);
     // A member that can't be read isn't reported a second time as unknown.
     expect(await check(`${own("a", "b")}[home.members.b]\npath = "relative"\n`)).toEqual([["bench", "home.members.b.path", expect.any(String)]]);
+  });
+
+  test("report agents your config doesn't know, but only warn for the repo itself", async () => {
+    const home = newRepo();
+    commitBench(home, "main", '[home]\nallowed_agents = ["claude", "mine"]\ndefault_agent = "mine"\n');
+    const pointer = `[homes]\nai = "${home.path}"\n`;
+    const file = join(home.worktree("main"), ".bench.toml");
+    const message = expect.stringContaining("names the agent 'mine'");
+    const [unknown] = await loadHomes(open(scratch, pointer));
+    expect(unknown!.issues).toEqual([{ file, field: "home.allowed_agents[1]", message }, { file, field: "home.default_agent", message }]);
+    expect((await resolve(open(home.path, pointer))).warnings).toHaveLength(2);
+    const [known] = await loadHomes(open(scratch, `${pointer}[agents.mine]\ncommand = ["mine"]\n`));
+    expect(known).toMatchObject({ issues: [], allowed_agents: ["claude", "mine"], default_agent: "mine" });
   });
 
   test("resolve names of homes and members", async () => {

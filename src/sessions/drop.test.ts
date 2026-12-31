@@ -6,7 +6,7 @@ import { BenchError } from "../core/errors.ts";
 import { withRepoLock, withSessionLock } from "../core/lock.ts";
 import { createGit } from "../git/exec.ts";
 import { loadHomes } from "../repos/workspace.ts";
-import { GIT_ENV, git, makeScratch, RepoFixture, snapshot, writeFiles } from "../testing/git-fixture.ts";
+import { BUILT_INS, GIT_ENV, git, makeScratch, RepoFixture, snapshot, writeFiles } from "../testing/git-fixture.ts";
 import { createHome } from "../testing/home-fixture.ts";
 import { MockMux } from "../testing/mock-mux.ts";
 import { applyDrop, type DropContext, type DropRequest, planDrop } from "./drop.ts";
@@ -38,7 +38,8 @@ function setUp({ hooks = {} }: { hooks?: { app?: string; lib?: string } } = {}) 
     version: 1,
     ...FOO,
     home_repo: { path: home.path, default_branch: "main", reading_cwd: cwd, base_oid: "abc" },
-    space: { mux: "mock", space_id: "s1", space_name: "hq/foo" },
+    space: { mux: "mock", space_id: "s1", space_name: "hq/foo", agent_tab_id: null },
+    agent: { active: null, runs: {} },
     members: [member("app", app, true), member("lib", lib, false)],
     created_at: NOW,
     updated_at: NOW,
@@ -50,7 +51,7 @@ function setUp({ hooks = {} }: { hooks?: { app?: string; lib?: string } } = {}) 
     stateDir,
     env: GIT_ENV,
     open: async () => {
-      const { value: config, issues } = readGlobalConfig(join(dir, "config"), dir, ["mock"]);
+      const { value: config, issues } = readGlobalConfig(join(dir, "config"), dir, BUILT_INS);
       expect(issues).toEqual([]);
       const workspace = { config, git: createGit(GIT_ENV), cwd: dir, home: dir };
       return { workspace, homes: await loadHomes(workspace) };

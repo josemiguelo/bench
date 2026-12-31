@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { BenchError } from "../core/errors.ts";
 import { describeReadError, readOptionalFile } from "../core/files.ts";
 import { hashSession, type SessionKey } from "../core/lock.ts";
-import { isSafeId, SAFE_ID_RULE } from "../core/names.ts";
+import { isConversationId, isSafeId, SAFE_ID_RULE } from "../core/names.ts";
 import type { SessionRecord } from "./types.ts";
 
 // One JSON file per session. Reading never creates anything. Callers that write hold the session's lock.
@@ -203,11 +203,19 @@ const isPath: Check = (value) => typeof value === "string" && isAbsolute(value);
 const isTime: Check = (value) => typeof value === "string" && !Number.isNaN(Date.parse(value));
 const isBoolean: Check = (value) => typeof value === "boolean";
 const isTextOrNull: Check = (value) => value === null || isText(value);
+const isAgentName: Check = (value) => typeof value === "string" && isSafeId(value);
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const HOME_REPO: Checks = { path: isPath, default_branch: isText, reading_cwd: isPath, base_oid: isText };
-const SPACE: Checks = { mux: isText, space_id: isText, space_name: isText };
+const SPACE: Checks = { mux: isText, space_id: isText, space_name: isText, agent_tab_id: isTextOrNull };
+const AGENT: Checks = { active: (value) => value === null || isAgentName(value), runs: isObject };
+const RUN: Checks = {
+  run_id: isText,
+  conversation_id: (value) => value === null || isConversationId(value),
+  started_at: isTime,
+  confirmed_at: (value) => value === null || isTime(value),
+};
 const RECORD: Checks = {
   version: (value) => value === 1,
   id: isText,
@@ -215,6 +223,7 @@ const RECORD: Checks = {
   topic: isText,
   home_repo: isObject,
   space: (value) => value === null || isObject(value),
+  agent: isObject,
   members: Array.isArray,
   created_at: isTime,
   updated_at: isTime,
@@ -240,10 +249,25 @@ function findProblem(value: unknown): string | undefined {
     checkFields(value, RECORD) ??
     checkFields(value.home_repo as Record<string, unknown>, HOME_REPO, "home_repo.") ??
     (value.space === null ? undefined : checkFields(value.space as Record<string, unknown>, SPACE, "space.")) ??
+    checkAgents(value.agent as Record<string, unknown>) ??
     checkMembers(value.members as unknown[]);
   if (problem !== undefined) return problem;
   const id = parseSessionId(value.id as string);
   return id !== undefined && id.home === value.home && id.topic === value.topic ? undefined : "'id' doesn't match 'home' and 'topic'";
+}
+
+function checkAgents(agent: Record<string, unknown>): string | undefined {
+  const problem = checkFields(agent, AGENT, "agent.");
+  if (problem !== undefined) return problem;
+  for (const [name, run] of Object.entries(agent.runs as Record<string, unknown>)) {
+    const path = `agent.runs.${name}`;
+    if (!isAgentName(name)) return `'${path}' isn't the name of an agent`;
+    if (!isObject(run)) return `'${path}' isn't a JSON object`;
+    const wrong = checkFields(run, RUN, `${path}.`);
+    if (wrong !== undefined) return wrong;
+    if (run.confirmed_at !== null && run.conversation_id === null) return `'${path}' is confirmed without a conversation`;
+  }
+  return undefined;
 }
 
 function checkMembers(members: readonly unknown[]): string | undefined {

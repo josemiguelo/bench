@@ -1,17 +1,20 @@
 import { existsSync } from "node:fs";
+import { knownAgentNames } from "../agents/registry.ts";
+import { checkHomeAgents, configError } from "../config/load.ts";
 import { attempt, BenchError } from "../core/errors.ts";
 import { withSessionLock } from "../core/lock.ts";
 import { describeGitFailure, type Git } from "../git/exec.ts";
 import { atRoot, type RepoLocation } from "../git/repo.ts";
 import { gitIn, inspectWorktree, listRegistered } from "../git/worktrees.ts";
-import { layoutBlocker, resolveLayout, type SpaceLayout } from "../mux/layout.ts";
-import { checkOwned, createFullSpace, findOwnedSpace, type OpenedSpace, type OwnedSpace, planOwnedSpace } from "../mux/spaces.ts";
+import { hasAgentTab, resolveLayout, type SpaceLayout } from "../mux/layout.ts";
+import { checkOwned, createFullSpace, findOwnedSpace, type OpenedSpace, type ManagedSpace, type OwnedSpace, planOwnedSpace } from "../mux/spaces.ts";
 import type { MuxConnector, MuxSpace } from "../mux/types.ts";
 import { type ResolvedRepo, resolveRepo } from "../repos/resolve.ts";
 import { type LoadedHome, openNamedRepo, type Workspace } from "../repos/workspace.ts";
+import { type AgentPlan, planAgent, prepareLaunch, previewLaunch } from "./agents.ts";
 import { requireSession } from "./resolve.ts";
 import { readSession, type SessionId, sessionId, writeSession } from "./store.ts";
-import type { SessionRecord, SessionSpaceBinding } from "./types.ts";
+import type { AgentRun, SessionRecord, SessionSpaceBinding } from "./types.ts";
 
 // Sessions of a home read its default checkout together. Nothing here creates a branch or worktree, or fetches.
 
@@ -49,8 +52,10 @@ export interface SessionPlan {
   name: string;
   /** From `--name`. */
   requested_name: string | undefined;
-  /** Null when you don't trust the home. */
+  /** Null when you don't trust the home. The agent's command has `<new-uuid>` for ids that don't exist yet. */
   layout: SpaceLayout | null;
+  /** For a new space. Null when the layout has no tab for an agent, or when a blocker says why. */
+  agent: AgentPlan | null;
   /** What is wrong with the checkout's status, in words that follow its path. It only matters for something new. */
   unclean: string | undefined;
   warnings: string[];
@@ -60,10 +65,10 @@ export interface SessionPlan {
 
 /**
  * Checks everything about a session without the multiplexer. Only reads. Throws when the request
- * itself makes no sense. `withSpace` is false for a session that is only saved, so no tab has to launch.
+ * itself makes no sense.
  */
-export async function planSession(context: SessionContext, request: SessionRequest, withSpace: boolean): Promise<SessionPlan> {
-  return planFor(context, request, await findHome(context, request), withSpace);
+export async function planSession(context: SessionContext, request: SessionRequest): Promise<SessionPlan> {
+  return planFor(context, request, await findHome(context, request));
 }
 
 export interface SpaceCheck {
@@ -108,6 +113,8 @@ async function findSessionSpace(mux: MuxConnector, { existing, name, requested_n
   return space;
 }
 
+export interface LaunchedAgent extends Pick<AgentPlan, "name" | "mode">, Pick<AgentRun, "run_id" | "conversation_id"> {}
+
 export interface OpenedSession {
   action: "created" | "reused";
   /** As it is saved. */
@@ -115,6 +122,8 @@ export interface OpenedSession {
   /** Null for a session opened without a space. */
   space: OpenedSpace | null;
   layout: SpaceLayout | null;
+  /** What bench launched. Null when it launched no agent. */
+  agent: LaunchedAgent | null;
   warnings: string[];
   /** Set when the session and its space are there, but not everything in the space worked. */
   error?: BenchError;
@@ -130,20 +139,22 @@ export async function openSession(
   const { stateDir } = context;
   const target = await findHome(context, request);
   return withSessionLock(stateDir, target.session, async () => {
-    const plan = await planFor(context, request, target, mux !== null);
+    const plan = await planFor(context, request, target);
     if (plan.blockers[0] !== undefined) throw plan.blockers[0];
     const { space: open, blockers, warnings } = await planSessionSpace(mux, plan, select);
     if (blockers[0] !== undefined) throw blockers[0];
 
-    const { existing, layout, name } = plan;
-    const base: Pick<OpenedSession, "action" | "layout" | "warnings"> = {
+    const { existing, layout, name, agent } = plan;
+    const base: Pick<OpenedSession, "action" | "layout" | "agent" | "warnings"> = {
       action: existing === undefined ? "created" : "reused",
       layout,
+      agent: null,
       warnings: [...plan.warnings, ...warnings],
     };
     let record = existing ?? newRecord(plan);
     if (mux === null) {
-      if (existing === undefined) writeSession(stateDir, record);
+      if (agent !== null && record.agent.active === null) record = save(stateDir, record, { agent: { ...record.agent, active: agent.name } });
+      else if (existing === undefined) writeSession(stateDir, record);
       return { ...base, record, space: null };
     }
 
@@ -155,21 +166,35 @@ export async function openSession(
     }
 
     // Saved as soon as the space exists. Before that, a multiplexer that fails would leave a session nobody opened.
-    const { error, ...space } = await createFullSpace(mux, { name, cwd, tabs: layout!.tabs, select }, {
+    // An agent that reports back at once waits for the lock, so its run is saved by then.
+    const launch = agent && prepareLaunch(agent, layout!, plan.session, stateDir);
+    const { tabs } = launch?.layout ?? layout!;
+    let launched: LaunchedAgent | null = null;
+    const { error, ...space } = await createFullSpace(mux, { name, cwd, tabs, select }, {
       closeCommand: () => `bench session close --in ${record.id}`,
-      onCreated: (id) => (record = saveNewSpace(stateDir, record, { mux: mux.name, space_id: id, space_name: name })),
+      onTab: (id, tab, index) => {
+        const binding = index > 0 ? record.space! : { mux: mux.name, space_id: id, space_name: name, agent_tab_id: null };
+        if (agent !== null && launch !== null && tabs[index]!.role === "agent") {
+          const runs = { ...record.agent.runs, [agent.name]: launch.run };
+          record = saveNewSpace(stateDir, record, { space: { ...binding, agent_tab_id: tab }, agent: { active: agent.name, runs } });
+          const { run_id, conversation_id } = launch.run;
+          launched = { name: agent.name, mode: agent.mode, run_id, conversation_id };
+        } else if (index === 0) {
+          record = saveNewSpace(stateDir, record, { space: binding });
+        }
+      },
     });
-    return { ...base, record, space, error };
+    return { ...base, record, space, agent: launched, error };
   });
 }
 
-function saveNewSpace(stateDir: string, record: SessionRecord, space: SessionSpaceBinding): SessionRecord {
+function saveNewSpace(stateDir: string, record: SessionRecord, change: { space: SessionSpaceBinding } & Partial<SessionRecord>): SessionRecord {
   try {
-    return saveSpace(stateDir, record, space);
+    return save(stateDir, record, change);
   } catch (error) {
     if (!(error instanceof BenchError)) throw error;
     throw new BenchError(error.code, error.message, {
-      hint: `The space is open, but bench didn't save its session. Run 'bench session close --id ${space.space_id}' before you try again.`,
+      hint: `The space is open, but bench didn't save its session. Run 'bench session close --id ${change.space.space_id}' before you try again.`,
       cause: error,
     });
   }
@@ -198,7 +223,7 @@ export async function closeSession(stateDir: string, mux: MuxConnector, session:
   const { before, record, space } = await withSessionLock(stateDir, session, async () => {
     const before = requireSession(stateDir, session);
     const space = await planCloseSession(mux, before, options);
-    return { before, record: before.space === null ? before : saveSpace(stateDir, before, null), space };
+    return { before, record: before.space === null ? before : save(stateDir, before, { space: null }), space };
   });
   if (space === undefined) return { record, closed: false, reason: "not_open" };
   // Saved and unlocked by now: if bench runs in this space, closing it kills bench before it can clean up.
@@ -259,9 +284,9 @@ export function spaceStatus(record: SessionRecord, live: LiveSpaces): SpaceStatu
   return { space_status: "open" };
 }
 
-/** Which session each recorded space of a multiplexer belongs to: space id to session id. */
-export function managedSpaces(records: readonly SessionRecord[], mux: string): Map<string, string> {
-  return new Map(records.flatMap(({ id, space }) => (space?.mux === mux ? [[space.space_id, id] as const] : [])));
+/** Which session each recorded space of a multiplexer belongs to, by the id of the space. */
+export function managedSpaces(records: readonly SessionRecord[], mux: string): Map<string, ManagedSpace> {
+  return new Map(records.flatMap(({ id, space }) => (space?.mux === mux ? [[space.space_id, { session: id, agent_tab_id: space.agent_tab_id }] as const] : [])));
 }
 
 /** The home's checkout now, compared with the commit the session started from. */
@@ -333,7 +358,6 @@ async function planFor(
   { workspace, stateDir }: SessionContext,
   request: SessionRequest,
   target: HomeTarget,
-  withSpace: boolean,
 ): Promise<SessionPlan> {
   const { session, location, repo } = target;
   const existing = readSession(stateDir, session);
@@ -356,9 +380,17 @@ async function planFor(
   }
 
   // Without trust there is a blocker already, and no layout to go by.
-  const layout = repo.trusted ? resolveLayout({ config: workspace.config, repo, layout: request.layout, agent: request.agent }) : null;
-  const unlaunchable = withSpace && layout !== null ? layoutBlocker(layout) : undefined;
-  if (unlaunchable !== undefined) blockers.push(unlaunchable);
+  let layout = repo.trusted ? resolveLayout({ config: workspace.config, repo, layout: request.layout, agent: request.agent }) : null;
+  let agent: AgentPlan | null = null;
+  if (layout !== null && repo.home !== undefined && hasAgentTab(layout)) {
+    // Everywhere else a name bench doesn't know is only a warning.
+    const issues = checkHomeAgents(knownAgentNames(workspace.config), repo.home, repo.bench_file!);
+    if (issues.length > 0) throw configError(issues);
+    const planned = planAgent(layout, { session, home: repo.home, existing, requested: request.agent, config: workspace.config });
+    agent = planned.plan;
+    blockers.push(...planned.blockers);
+    layout = agent === null ? { ...layout, agent: null } : previewLaunch(agent, layout, session, stateDir);
+  }
   return {
     session,
     existing,
@@ -366,6 +398,7 @@ async function planFor(
     name: request.name ?? session.id,
     requested_name: request.name,
     layout,
+    agent,
     unclean: checkout.unclean,
     warnings: [...repo.warnings, ...checkout.warnings],
     blockers,
@@ -433,11 +466,11 @@ function newRecord({ session, home_repo }: SessionPlan): SessionRecord {
   if (default_branch === null || reading_cwd === null || base_oid === null) throw new Error("the plan has no checkout");
   const now = new Date().toISOString();
   const { id, home, topic } = session;
-  return { version: 1, id, home, topic, home_repo: { path, default_branch, reading_cwd, base_oid }, space: null, members: [], created_at: now, updated_at: now };
+  return { version: 1, id, home, topic, home_repo: { path, default_branch, reading_cwd, base_oid }, space: null, agent: { active: null, runs: {} }, members: [], created_at: now, updated_at: now };
 }
 
-function saveSpace(stateDir: string, record: SessionRecord, space: SessionSpaceBinding | null): SessionRecord {
-  const saved = { ...record, space, updated_at: new Date().toISOString() };
+function save(stateDir: string, record: SessionRecord, change: Partial<SessionRecord>): SessionRecord {
+  const saved = { ...record, ...change, updated_at: new Date().toISOString() };
   writeSession(stateDir, saved);
   return saved;
 }

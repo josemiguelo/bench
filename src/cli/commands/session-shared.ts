@@ -1,5 +1,7 @@
+import { resolveAgent, standaloneArgv } from "../../agents/registry.ts";
+import type { GlobalConfig } from "../../config/load.ts";
 import { attempt, BenchError } from "../../core/errors.ts";
-import { layoutBlocker, resolveLayout, type SpaceLayout, type SpaceTab } from "../../mux/layout.ts";
+import { hasAgentTab, type LayoutRequest, missingAgent, resolveLayout, type SpaceLayout, type SpaceTab, withAgent } from "../../mux/layout.ts";
 import { createMux } from "../../mux/registry.ts";
 import type { MuxConnector, MuxSpace } from "../../mux/types.ts";
 import { openSpace, planSpace } from "../../mux/spaces.ts";
@@ -35,16 +37,28 @@ export interface SpaceSpec {
   cwd: string;
   select: boolean;
   layout: SpaceLayout;
+  /** Why the layout can't open. */
+  blocker: BenchError | undefined;
+}
+
+/** Picks the layout, and what its agent runs. bench keeps no record of these agents, so they always start fresh. */
+export async function standaloneLayout(config: GlobalConfig, request: Omit<LayoutRequest, "config">): Promise<Pick<SpaceSpec, "layout" | "blocker">> {
+  const layout = resolveLayout({ config, ...request });
+  if (!hasAgentTab(layout)) return { layout, blocker: undefined };
+  const { agent } = layout;
+  if (agent === null) return { layout, blocker: missingAgent() };
+  const argv = await attempt(() => standaloneArgv(resolveAgent(agent, config)));
+  return argv instanceof BenchError ? { layout, blocker: argv } : { layout: withAgent(layout, agent, argv), blocker: undefined };
 }
 
 /** The space a worktree gets. Throws when bench can't use its layout. */
-export function worktreeSpec(
+export async function worktreeSpec(
   { flags }: { flags: FlagValues<typeof LAYOUT_FLAGS> & { name?: string } },
   { workspace, repo }: Pick<ChangeTarget, "workspace" | "repo">,
   worktree: { handle: string; path: string },
-): SpaceSpec {
-  const layout = resolveLayout({ config: workspace.config, repo, layout: flags.layout, agent: flags.agent });
-  return { name: flags.name ?? spaceName(repo, worktree), cwd: worktree.path, select: !flags["dont-focus"], layout };
+): Promise<SpaceSpec> {
+  const layout = await standaloneLayout(workspace.config, { repo, layout: flags.layout, agent: flags.agent });
+  return { name: flags.name ?? spaceName(repo, worktree), cwd: worktree.path, select: !flags["dont-focus"], ...layout };
 }
 
 /** The name of a worktree's space, unless `--name` gives another. */
@@ -121,7 +135,9 @@ export function checkName(name: string): string {
 }
 
 function formatSpaceTab(style: Style, { name, argv, role, focus }: SpaceTab, agent: string | null): string {
-  const runs = role !== null ? `role ${style.accent(role)}${agent === null ? "" : ` (${style.bold(agent)})`}` : argv === null ? style.dim("shell") : formatArgv(style, argv);
+  const command = argv === null ? [] : [formatArgv(style, argv)];
+  const label = role === null ? [] : [`role ${style.accent(role)}${agent === null ? "" : ` (${style.bold(agent)})`}`];
+  const runs = [...label, ...command].join(" ") || style.dim("shell");
   return `${style.bold(name)}: ${runs}${focus ? ` ${style.badge("focus")}` : ""}`;
 }
 
@@ -135,8 +151,7 @@ export interface SpaceReport {
 export async function openSpaceSpec(style: Style, mux: MuxConnector, space: SpaceSpec): Promise<SpaceReport> {
   const { name, cwd, select, layout } = space;
   // Before the multiplexer does anything, so the tab never opens as a plain shell.
-  const blocker = layoutBlocker(layout);
-  if (blocker !== undefined) throw blocker;
+  if (space.blocker !== undefined) throw space.blocker;
   const { error, ...opened } = await openSpace(mux, { name, cwd, select, tabs: layout.tabs });
   const verb = opened.action === "created" ? "Opened" : "Found";
   return {

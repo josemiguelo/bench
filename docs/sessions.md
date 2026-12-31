@@ -76,9 +76,9 @@ The first match wins:
 
 **Commands.** `command` runs directly, without a shell. For pipes and globs, name the shell: `command = ["sh", "-c", "tail -f *.log | grep error"]`. A tab without a `command` or `role` is a plain shell.
 
-**Roles.** `role = "agent"` marks the tab for the agent. bench can't launch it yet, and never opens a plain shell instead: `open` stops with `NOT_IMPLEMENTED` before it asks the multiplexer anything. `--plan` still shows the layout, with that error as a blocker.
+**Agents.** bench launches your agent in the tab with `role = "agent"`: `--agent`, then `default_agent` in your global config. A home session has [more rules](agents.md#which-agent), and goes back to its conversation. `--agent` takes a name, such as `claude`, not a path or arguments. Without a tab with this role, `--agent` is a `USAGE_ERROR`.
 
-**Agents.** The agent for that tab is `--agent`, then `default_agent` in your global config. `--agent` takes a name, such as `claude`, not a path or arguments. Without a tab with this role, `--agent` is a `USAGE_ERROR`.
+If bench can't tell which agent to launch, it stops before it asks the multiplexer anything. It never opens a plain shell instead.
 
 **Trust.** A repo's `.bench.toml` can choose a layout that runs commands or has a tab with a `role` only if the repo is in your [`trusted_roots`](config.md#trust). Otherwise bench stops with `UNTRUSTED_LAYOUT`, whether the file writes the layout itself or names one of yours. A layout you choose always works: with `--layout`, in `[repos.<name>]`, or as `default_layout`. So does one with only plain shells.
 
@@ -141,7 +141,8 @@ Closing a tab ends its terminals.
 - Pass either `--id` alone, or both `--space` and `--name`. `--space` takes an id or a name.
 - If more than one tab in the space has the name, bench refuses with `MUX_CONFLICT` and lists their ids.
 - `--if-open` accepts that there is no such tab or space. It never hides other problems.
-- The last tab of a home session's space is a `MANAGED_SESSION`, because the space ends with it. [Close the session's space](#close-a-session) instead. Other tabs in it are yours to close.
+- The last tab of a home session's space is a `MANAGED_SESSION`, because the space ends with it. So is the tab bench launched its [agent](agents.md) in. [Close the session's space](#close-a-session) instead. Other tabs in it are yours to close.
+- If bench can't read a session file, it can't tell whose tab it is, and stops with `STATE_ERROR`.
 
 ## Home sessions
 
@@ -160,7 +161,8 @@ bench session inspect hq/search
 | Flag | Effect |
 | --- | --- |
 | `--name` | Name of the space. Default: `<home>/<topic>` |
-| `--layout`, `--agent` | As [above](#which-layout) |
+| `--layout` | As [above](#which-layout) |
+| `--agent` | [Agent](agents.md#which-agent) for the session. It keeps this one |
 | `--dont-focus` | Opens the space without showing it |
 | `--no-mux-space` | Only saves the session. Needs no multiplexer |
 
@@ -176,7 +178,7 @@ That checkout also has to be clean for a new session, and for a new space. Untra
 
 bench never fetches or pulls. If the checkout is behind the default branch of the repo's [`remote`](config.md#repo-settings) as of your last fetch, you get a warning.
 
-**Opening it again** shows its space, or creates a new one if you closed it. The session keeps the commit it started from.
+**Opening it again** shows its space, or creates a new one if you closed it. The session keeps the commit it started from. In a new space, its agent [goes back to its conversation](agents.md#conversations).
 
 **Whose space it is.** bench finds the space by the id it saved. It shows or closes it only if the name, directory, and machine are still the ones it opened, too. Otherwise, and when another space already has the name, it stops with `MUX_CONFLICT`.
 
@@ -232,7 +234,7 @@ The worktree has to exist and have a branch checked out. bench refuses:
 `inspect`, `add-repo`, `repair`, `finish`, and `drop` take the first match:
 
 1. The session you name, for `add-repo` with `--in`
-2. `BENCH_SESSION_ID`, if you set it. If it isn't `<home>/<topic>`, that is a `USAGE_ERROR`. If there is no such session, `SESSION_NOT_FOUND`
+2. `BENCH_SESSION_ID`, if it is set. bench sets it for the session's [agent](agents.md#report-the-conversation). If it isn't `<home>/<topic>`, that is a `USAGE_ERROR`. If there is no such session, `SESSION_NOT_FOUND`
 3. The session whose space your terminal is in. This needs a [multiplexer](#choose-a-multiplexer) that can tell. More than one is `AMBIGUOUS_SESSION`
 
 Otherwise it is `SESSION_NOT_FOUND`. bench never guesses from the current directory or branch.
@@ -241,7 +243,7 @@ Otherwise it is `SESSION_NOT_FOUND`. bench never guesses from the current direct
 
 `bench session list` reads only the saved sessions. It needs no multiplexer and no config. `--home` lists those of one home. `REPOS` names the repos you added.
 
-`bench session inspect` shows one session. It compares the home's checkout with the commit the session started from, and says when it moved. It also shows the worktree of each repo you added: its branch now, and whether it is clean, dirty, or missing.
+`bench session inspect` shows one session. It compares the home's checkout with the commit the session started from, and says when it moved. It also shows its [agent](agents.md#conversations) with the last conversation, and the worktree of each repo you added: its branch now, and whether it is clean, dirty, or missing.
 
 Both take `--live`, to ask the multiplexer too:
 

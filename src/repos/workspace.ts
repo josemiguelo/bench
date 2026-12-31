@@ -1,7 +1,8 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
+import { knownAgentNames } from "../agents/registry.ts";
 import { checkDependencies, extendMembers, listSettings } from "../config/layers.ts";
-import { checkLayout, type GlobalConfig, type NamedRepo, readBenchFile } from "../config/load.ts";
+import { checkHomeAgents, checkLayout, type GlobalConfig, type NamedRepo, readBenchFile } from "../config/load.ts";
 import { fieldPath } from "../config/reader.ts";
 import { type BenchFile, DEFAULTS, type MemberConfig } from "../config/schema.ts";
 import { BenchError, type ConfigIssue } from "../core/errors.ts";
@@ -27,13 +28,13 @@ export interface LoadedBenchFile {
   file: BenchFile;
   issues: ConfigIssue[];
   /**
-   * A layout name your global config doesn't declare. Separate, because it says nothing about the
+   * Layouts and agents that your global config doesn't declare. Separate, because it says nothing about the
    * repo itself: commands that only read a cloned repo can go on.
    */
-  layout_issues: ConfigIssue[];
+  name_issues: ConfigIssue[];
 }
 
-type ParsedBenchFile = Omit<LoadedBenchFile, "layout_issues">;
+type ParsedBenchFile = Omit<LoadedBenchFile, "name_issues">;
 
 /** A home from [homes], with everything its .bench.toml and [home_extensions] declare. */
 export interface LoadedHome {
@@ -45,6 +46,8 @@ export interface LoadedHome {
   bench_file: string | null;
   /** Members from .bench.toml, then from [home_extensions]. See extendMembers. */
   members: MemberConfig[];
+  allowed_agents?: string[];
+  default_agent?: string;
   issues: ConfigIssue[];
   /** Settings of its [repos.<name>] entry that its .bench.toml replaces. */
   warnings: string[];
@@ -119,7 +122,10 @@ export async function loadBenchFile(workspace: Workspace, location: RepoLocation
   const registered = inBareRoot || others.length > 0 ? await listRegistered(git, { location }) : [];
   const { bench, foundWith } = await readBench(workspace, location, registered);
   const issues = [...bench.issues];
-  const layout_issues = bench.source === null ? [] : checkLayout(config, bench.file.layout, bench.source, "layout");
+  const name_issues =
+    bench.source === null
+      ? []
+      : [...checkLayout(config, bench.file.layout, bench.source, "layout"), ...checkHomeAgents(knownAgentNames(config), bench.file.home, bench.source)];
 
   // The global files only compare paths. Two paths can still be one repo, such as `app` and `app/.bare`.
   const [entry, twin] = config.repos.filter(({ path }) => isRepoPath(location, path));
@@ -141,7 +147,7 @@ export async function loadBenchFile(workspace: Workspace, location: RepoLocation
     const message = `is '${set}', but bench found this file with '${used}' from ${table}`;
     issues.push({ file: bench.source, field: "default_branch", message });
   }
-  return { ...bench, issues, layout_issues };
+  return { ...bench, issues, name_issues };
 }
 
 /**
@@ -215,9 +221,11 @@ export function loadHomes(workspace: Workspace): Promise<LoadedHome[]> {
       }
       home.trusted = isTrusted(config, location);
       home.bench_file = bench.source;
-      home.issues.push(...bench.issues, ...bench.layout_issues);
+      home.issues.push(...bench.issues, ...bench.name_issues);
       home.warnings.push(...describeOverrides(findEntry(config, location), bench));
       if (bench.file.home !== undefined) {
+        const { allowed_agents, default_agent } = bench.file.home;
+        Object.assign(home, { allowed_agents, default_agent });
         home.members = extendMembers(bench.file.home.members, extension);
         for (const { member, message } of checkDependencies(home.members, bench.issues.length === 0)) {
           home.issues.push({ file: member.source, field: memberField(home, member, "depends_on"), message });

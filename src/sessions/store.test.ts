@@ -19,6 +19,7 @@ function record(home: string, topic: string): SessionRecord {
     topic,
     home_repo: { path: "/repo", default_branch: "main", reading_cwd: "/repo/main", base_oid: "abc" },
     space: null,
+    agent: { active: null, runs: {} },
     members: [],
     created_at: "2026-01-01T00:00:00.000Z",
     updated_at: "2026-01-01T00:00:00.000Z",
@@ -60,7 +61,7 @@ describe("files", () => {
     const inode = statSync(path).ino;
     chmodSync(path, 0o644);
     chmodSync(dirname(path), 0o755);
-    const space = { mux: "mock", space_id: "s", space_name: "hq/foo" };
+    const space = { mux: "mock", space_id: "s", space_name: "hq/foo", agent_tab_id: null };
     writeSession(state, { ...first, space });
     expect(statSync(path).mode & 0o777).toBe(0o600);
     for (const dir of [dirname(path), join(state, "sessions")]) expect(statSync(dir).mode & 0o777).toBe(0o700);
@@ -156,7 +157,7 @@ describe("files", () => {
   });
 
   const good = record("hq", "foo");
-  const space = { mux: "mock", space_id: "s", space_name: "n" };
+  const space = { mux: "mock", space_id: "s", space_name: "n", agent_tab_id: null };
   test.each([
     ["not JSON", "{", "isn't valid JSON"],
     ["empty", "", "isn't valid JSON"],
@@ -171,7 +172,7 @@ describe("files", () => {
     ["half a space", JSON.stringify({ ...good, space: { mux: "mock" } }), "'space.space_id'"],
     ["an unknown field", JSON.stringify({ ...good, runs: {} }), "'runs' isn't a field"],
     ["an unknown field in the repo", JSON.stringify({ ...good, home_repo: { ...good.home_repo, x: 1 } }), "'home_repo.x' isn't a field"],
-    ["an unknown field in the space", JSON.stringify({ ...good, space: { ...space, agent_tab_id: "t" } }), "'space.agent_tab_id' isn't a field"],
+    ["an unknown field in the space", JSON.stringify({ ...good, space: { ...space, x: "t" } }), "'space.x' isn't a field"],
     ["a field named like a method", JSON.stringify({ ...good, toString: 1 }), "'toString' isn't a field"],
     ["an id that doesn't match", JSON.stringify({ ...good, topic: "bar" }), "'id' doesn't match"],
     ["another session", JSON.stringify({ ...good, id: "hq/bar", topic: "bar" }), "describes the session 'hq/bar'"],

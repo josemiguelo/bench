@@ -6,7 +6,7 @@ import type { ResolvedRepo } from "../repos/resolve.ts";
 
 export interface SpaceTab {
   name: string;
-  /** Null for a plain shell, or when the tab has a role. */
+  /** Null for a plain shell. For a tab with a role, null until bench knows what to launch. */
   argv: string[] | null;
   /** What the tab is for. It never means a plain shell. */
   role: TabRole | null;
@@ -59,11 +59,18 @@ export function resolveLayout({ config, repo, layout: requested, agent: requeste
   return { name, source, agent, tabs: layout.tabs.map(resolveTab) };
 }
 
-/** Why bench can't open the layout yet. Undefined when it can. */
-export function layoutBlocker({ tabs }: SpaceLayout): BenchError | undefined {
-  if (!tabs.some(({ role }) => role === "agent")) return undefined;
-  return new BenchError("NOT_IMPLEMENTED", "Launching tabs with role = 'agent' isn't implemented yet.", {
-    hint: "Use a literal command or plain shell tab until agent launching is implemented.",
+export function hasAgentTab({ tabs }: SpaceLayout): boolean {
+  return tabs.some(({ role }) => role === "agent");
+}
+
+/** The layout with this agent and its command in the tab for it. */
+export function withAgent(layout: SpaceLayout, agent: string, argv: string[]): SpaceLayout {
+  return { ...layout, agent, tabs: layout.tabs.map((tab) => (tab.role === "agent" ? { ...tab, argv } : tab)) };
+}
+
+export function missingAgent(): BenchError {
+  return new BenchError("CONFIG_ERROR", "The layout has a tab with role = 'agent', but nothing says which agent.", {
+    hint: "Pass '--agent <name>', or set default_agent in your global config.",
   });
 }
 

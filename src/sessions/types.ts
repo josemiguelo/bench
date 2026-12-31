@@ -4,6 +4,25 @@ export interface SessionSpaceBinding {
   mux: string;
   space_id: string;
   space_name: string;
+  /** The tab bench launched the agent in. Null without one. */
+  agent_tab_id: string | null;
+}
+
+/** The last time bench launched an agent for a session. */
+export interface AgentRun {
+  run_id: string;
+  /** What the agent calls the conversation. Null until its hook reports it. */
+  conversation_id: string | null;
+  started_at: string;
+  /** When the agent reported the conversation for this run. */
+  confirmed_at: string | null;
+}
+
+export interface SessionAgents {
+  /** The one agent the session works with. Null until it has one. */
+  active: string | null;
+  /** By the name of the agent. */
+  runs: Record<string, AgentRun>;
 }
 
 /** A worktree that belongs to a session. */
@@ -41,6 +60,7 @@ export interface SessionRecord {
   };
   /** Null while bench knows of no space for it. */
   space: SessionSpaceBinding | null;
+  agent: SessionAgents;
   /** In the order they were added. Each repo is in it once. */
   members: SessionMember[];
   created_at: string;
@@ -50,6 +70,6 @@ export interface SessionRecord {
 /** A session as `--json` shows it. The version only matters for the file. */
 export type PublicSession = Omit<SessionRecord, "version">;
 
-export function toPublicSession({ id, home, topic, home_repo, space, members, created_at, updated_at }: SessionRecord): PublicSession {
-  return { id, home, topic, home_repo, space, members, created_at, updated_at };
+export function toPublicSession({ id, home, topic, home_repo, space, agent, members, created_at, updated_at }: SessionRecord): PublicSession {
+  return { id, home, topic, home_repo, space, agent, members, created_at, updated_at };
 }

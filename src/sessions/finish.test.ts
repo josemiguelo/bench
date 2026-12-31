@@ -6,7 +6,7 @@ import type { MemberConfig } from "../config/schema.ts";
 import { withRepoLock } from "../core/lock.ts";
 import { createGit, type Git } from "../git/exec.ts";
 import { loadHomes } from "../repos/workspace.ts";
-import { GIT_ENV, git, makeScratch, RepoFixture, snapshot, writeFiles } from "../testing/git-fixture.ts";
+import { BUILT_INS, GIT_ENV, git, makeScratch, RepoFixture, snapshot, writeFiles } from "../testing/git-fixture.ts";
 import { createHome } from "../testing/home-fixture.ts";
 import { MockMux } from "../testing/mock-mux.ts";
 import type { DropContext } from "./drop.ts";
@@ -59,7 +59,8 @@ function setUp({ members = {}, hooks = {}, trusted = true }: Options = {}) {
     version: 1,
     ...FOO,
     home_repo: { path: home.path, default_branch: "main", reading_cwd: cwd, base_oid: "abc" },
-    space: { mux: "mock", space_id: "s1", space_name: "hq/foo" },
+    space: { mux: "mock", space_id: "s1", space_name: "hq/foo", agent_tab_id: null },
+    agent: { active: null, runs: {} },
     members: [member("hq"), member("app"), member("lib")],
     created_at: NOW,
     updated_at: NOW,
@@ -77,7 +78,7 @@ function setUp({ members = {}, hooks = {}, trusted = true }: Options = {}) {
     stateDir,
     env: GIT_ENV,
     open: async () => {
-      const { value: config, issues } = readGlobalConfig(join(dir, "config"), dir, ["mock"]);
+      const { value: config, issues } = readGlobalConfig(join(dir, "config"), dir, BUILT_INS);
       expect(issues).toEqual([]);
       const workspace = { config, git: spy, cwd: dir, home: dir };
       return { workspace, homes: await loadHomes(workspace) };

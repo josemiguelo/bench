@@ -2,7 +2,7 @@
 
 bench is a CLI for your git worktrees, terminal sessions, and coding agents. It ships as one binary with no runtime dependencies and runs on Linux and macOS.
 
-**Status:** early. all commands below work. Launching coding agents in a tab isn't available yet.
+**Status:** early. All commands below work.
 
 ## Explicit over hidden
 
@@ -20,6 +20,7 @@ bench is a CLI for your git worktrees, terminal sessions, and coding agents. It 
 | `bench config` | `show`, `validate` |
 | `bench wt` | `list`, `show`, `add`, `merge`, `remove` |
 | `bench session` | `list`, `inspect`, `open`, `add-repo`, `repair`, `close`, `finish`, `drop`, `open-tab`, `close-tab` |
+| `bench agent` | `record-run` |
 
 Run `bench --help` or `bench <group> --help` for details.
 
@@ -83,6 +84,17 @@ bench session drop hq/search --plan         # clean up without merging
 
 [docs/sessions.md](docs/sessions.md) covers layouts, single tabs, home sessions, and closing spaces, and how to add another multiplexer. Herdr is the only one built in so far.
 
+## Launch your agent
+
+Give a tab in your layout `role = "agent"`, and bench runs `claude`, `codex`, `agy`, or a command of your own in it:
+
+```sh
+bench session open fix --agent codex
+bench session open search --home hq --agent claude
+```
+
+A home session goes back to its own conversation when you open it again, never to the latest one in the directory. `codex` and `agy` need a small hook for that. [docs/agents.md](docs/agents.md) has the details.
+
 ## Configure
 
 Config is optional. A repo can carry its own settings in `.bench.toml`:
@@ -130,5 +142,6 @@ bun run typecheck
 - [Configuration](docs/config.md): global and repo config, homes, layouts, hooks, trust
 - [Worktrees](docs/worktrees.md): what `bench wt` reports, and how it adds, merges, and removes worktrees
 - [Sessions](docs/sessions.md): how bench uses your terminal multiplexer, and how to add one
+- [Agents](docs/agents.md): which agent a tab gets, how sessions keep their conversation, and how to add an agent
 - [CLI contract](docs/cli-contract.md): exit codes, JSON output, flag rules, error codes
 - [AGENTS.md](AGENTS.md): repo layout and conventions for contributors and coding agents

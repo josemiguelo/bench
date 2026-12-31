@@ -21,6 +21,8 @@ export interface CommandInput<
   readonly env: Env;
   /** Absolute path of the directory bench runs in. */
   readonly cwd: string;
+  /** Everything piped into bench. Empty when nothing is. */
+  readonly readStdin: () => Promise<string>;
   /** For `human` only, never for `data`. */
   readonly style: Style;
 }

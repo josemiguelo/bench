@@ -3,6 +3,7 @@ import { resolveConfigDir } from "../../config/paths.ts";
 import { type ConfigIssue, formatIssue } from "../../core/errors.ts";
 import { homeDir } from "../../core/files.ts";
 import { createGit } from "../../git/exec.ts";
+import { BUILTIN_AGENTS } from "../../agents/registry.ts";
 import { availableMuxNames } from "../../mux/registry.ts";
 import { type LoadedHome, loadHomes, type Workspace } from "../../repos/workspace.ts";
 import type { FlagValues } from "../args.ts";
@@ -17,6 +18,8 @@ export const REPO_FLAGS = {
   repo: { type: "value", valueName: "path|name", summary: "Use this repo instead of the current one" },
 } as const satisfies DocumentedFlags;
 
+const BUILT_INS = { muxes: availableMuxNames(), agents: BUILTIN_AGENTS };
+
 type ConfigInput = Pick<CommandInput, "env" | "cwd"> & { flags: FlagValues<typeof CONFIG_FLAGS> };
 
 export interface OpenedWorkspace extends Workspace {
@@ -28,7 +31,7 @@ export interface OpenedWorkspace extends Workspace {
 /** Reads the global config and its homes, and keeps every problem it finds. */
 export async function inspectWorkspace({ flags, env, cwd }: ConfigInput): Promise<OpenedWorkspace> {
   const home = homeDir(env);
-  const { value: config, issues } = readGlobalConfig(resolveConfigDir(flags["config-dir"], env, cwd), home, availableMuxNames());
+  const { value: config, issues } = readGlobalConfig(resolveConfigDir(flags["config-dir"], env, cwd), home, BUILT_INS);
   const workspace: Workspace = { config, git: createGit(env), cwd, home };
   return { ...workspace, issues, homes: await loadHomes(workspace) };
 }
@@ -42,7 +45,7 @@ export async function openWorkspace(input: ConfigInput): Promise<OpenedWorkspace
 
 /** Only the global files, for commands that need no repo. Throws CONFIG_ERROR when they have a problem. */
 export function openGlobalConfig({ flags, env, cwd }: ConfigInput): GlobalConfig {
-  const { value, issues } = readGlobalConfig(resolveConfigDir(flags["config-dir"], env, cwd), homeDir(env), availableMuxNames());
+  const { value, issues } = readGlobalConfig(resolveConfigDir(flags["config-dir"], env, cwd), homeDir(env), BUILT_INS);
   if (issues.length > 0) throw configError(issues);
   return value;
 }

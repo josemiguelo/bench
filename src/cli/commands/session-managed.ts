@@ -28,7 +28,8 @@ import { applyFinish, type FinishedMember, type FinishPlan, type FinishRequest, 
 import type { ClosedSpace, SpaceClose } from "../../sessions/teardown.ts";
 import { applyRepair, type ManualIssue, planRepair, type RepairFix } from "../../sessions/repair.ts";
 import { type AddedMember, addMember, type MemberPlan, type MemberRequest, type MemberState, type MemberTarget, openMember, planMember, readMemberStates } from "../../sessions/members.ts";
-import { type PublicSession, type SessionMember, type SessionRecord, toPublicSession } from "../../sessions/types.ts";
+import type { AgentPlan } from "../../sessions/agents.ts";
+import { type AgentRun, type PublicSession, type SessionMember, type SessionRecord, toPublicSession } from "../../sessions/types.ts";
 import type { FlagValues } from "../args.ts";
 import { type CommandInput, type CommandResult, defineCommand } from "../command.ts";
 import { type Field, formatArgv, formatBlock, formatFields, formatNotes, formatOutcome, formatTable } from "../format.ts";
@@ -84,12 +85,12 @@ export async function openHome(input: OpenHomeInput, home: string): Promise<Comm
   const others = homeWarnings(workspace.homes.filter(({ id }) => id !== home));
 
   if (flags.plan) {
-    const plan = await planSession(context, request, mux !== null);
+    const plan = await planSession(context, request);
     const { warnings = [], ...result } = await describePlan(style, stateDir, mux, plan, select);
     return { ...result, warnings: withoutRepeats([...others, ...plan.warnings, ...warnings]) };
   }
   const opened = await openSession(context, request, mux, select);
-  const { action, record, space, layout, warnings, error } = opened;
+  const { action, record, space, layout, agent, warnings, error } = opened;
   return {
     data: {
       kind: "home",
@@ -97,6 +98,7 @@ export async function openHome(input: OpenHomeInput, home: string): Promise<Comm
       session: toPublicSession(record),
       state_path: sessionPath(stateDir, record),
       space: space && { mux: mux!.name, ...space, layout: layout && describeLayout(layout) },
+      agent,
     },
     human: describeOpened(style, stateDir, opened),
     warnings: withoutRepeats([...others, ...warnings]),
@@ -112,20 +114,33 @@ async function describePlan(style: Style, stateDir: string, mux: MuxConnector | 
   const space = mux && describeSpacePlan(mux, { name, cwd: home_repo.reading_cwd, select, layout }, check.error ?? check.space);
   const action = existing === undefined ? "create" : "reuse";
   const state_path = sessionPath(stateDir, session);
+  // An open space stays as it is, so nothing launches.
+  const agent = check.space === undefined ? plan.agent : null;
   return {
-    data: { kind: "home", plan: true, action, session: { ...session, home_repo }, state_path, space: space?.data ?? null, ...describeBlockers(blockers) },
+    data: { kind: "home", plan: true, action, session: { ...session, home_repo }, state_path, space: space?.data ?? null, agent: agent && describeAgentPlan(plan, agent), ...describeBlockers(blockers) },
     human: formatBlock(style, `${style.section("Plan:")} open session '${style.accent(session.id)}'`, [
       ["session", action === "create" ? "new" : "already saved"],
       ["reads", home_repo.reading_cwd ?? style.warn("unknown")],
       ["state file", state_path],
       ...(space === null ? ([["space", style.dim("none, --no-mux-space")]] satisfies Field[]) : spacePlanFields(style, space)),
+      ...(agent === null ? [] : ([["agent", formatAgentPlan(style, agent, mux !== null)]] satisfies Field[])),
       ...planFields(style, [], blockers),
     ]),
     warnings: check.warnings,
   };
 }
 
-function describeOpened(style: Style, stateDir: string, { action, record, space, error }: OpenedSession): string {
+function describeAgentPlan({ layout }: SessionPlan, { name, mode, conversation_id }: AgentPlan) {
+  return { name, mode, conversation_id, argv: layout?.tabs.find(({ role }) => role === "agent")?.argv ?? null };
+}
+
+function formatAgentPlan(style: Style, { name, mode, conversation_id }: AgentPlan, launches: boolean): string {
+  const label = style.accent(name);
+  if (!launches) return `${label} ${style.dim("(saved, starts with the space)")}`;
+  return mode === "fresh" ? `${label} ${style.dim("(new conversation)")}` : `${label} (resumes ${conversation_id})`;
+}
+
+function describeOpened(style: Style, stateDir: string, { action, record, space, agent, error }: OpenedSession): string {
   const label = `session '${style.accent(record.id)}'`;
   const title =
     space === null
@@ -142,6 +157,7 @@ function describeOpened(style: Style, stateDir: string, { action, record, space,
           ["mux", record.space!.mux],
           ["space", `${style.accent(space.name)} ${style.dim(`(${space.id})`)}`],
           ["tabs", space.tabs.map((tab) => tab.name ?? style.dim(tab.id)).join(", ")],
+          ...(agent === null ? [] : [["agent", `${style.accent(agent.name)} ${style.dim(agent.mode === "fresh" ? "(new conversation)" : `(resumed ${agent.conversation_id})`)}`] satisfies Field]),
           ["shown", space.selected ? "yes" : style.dim("no")],
         ] satisfies Field[])),
   ]);
@@ -347,10 +363,17 @@ function formatSession(
     ["now", now],
     ["members", record.members.map((member, index) => formatMember(style, member, members[index]!))],
     ["space", formatSpace(style, record.space, status)],
+    ["agent", record.agent.active === null ? style.dim("none") : style.accent(record.agent.active)],
+    ["runs", Object.entries(record.agent.runs).map(([name, run]) => formatRun(style, name, run))],
     ["state file", state_path],
     ["created", record.created_at],
     ["updated", record.updated_at],
   ]);
+}
+
+function formatRun(style: Style, name: string, { conversation_id, confirmed_at, started_at }: AgentRun): string {
+  const receipt = confirmed_at === null ? style.warn("not confirmed by the agent yet") : style.ok("confirmed");
+  return `${style.accent(name)}: ${conversation_id ?? "conversation unknown"} ${formatNotes(style, [receipt, `started ${started_at}`])}`;
 }
 
 function formatMember(style: Style, { id, self, worktree_path }: SessionMember, state: MemberState): string {

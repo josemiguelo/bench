@@ -4,7 +4,6 @@ import { attempt, BenchError } from "../../core/errors.ts";
 import { canonicalPath, canonicalPrefix, expandTilde, homeDir } from "../../core/files.ts";
 import { atRoot, findRepo, type RepoLocation } from "../../git/repo.ts";
 import { listRegistered, type RegisteredWorktree } from "../../git/worktrees.ts";
-import { layoutBlocker, resolveLayout } from "../../mux/layout.ts";
 import type { MuxConnector } from "../../mux/types.ts";
 import { type CloseRequest, closeSpace, closeTab, openTab, planClose, planCloseTab, planTab } from "../../mux/spaces.ts";
 import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
@@ -23,6 +22,7 @@ import {
   spaceName,
   spacePlanFields,
   type SpaceSpec,
+  standaloneLayout,
   worktreeSpec,
 } from "./session-shared.ts";
 import { CONFIG_FLAGS, homeWarnings, openGlobalConfig, type OpenedWorkspace, openWorkspace, REPO_FLAGS } from "./shared.ts";
@@ -54,7 +54,7 @@ export const sessionOpen = defineCommand({
       flags.cwd === undefined ? await worktreeSource(input, args.name) : await cwdSource(input, flags.cwd);
     if (flags.plan) {
       const plan = await planSpaceSpec(mux, space);
-      const blockers = [layoutBlocker(space.layout), plan.error].filter((blocker) => blocker !== undefined);
+      const blockers = [space.blocker, plan.error].filter((blocker) => blocker !== undefined);
       return {
         data: { ...details, plan: true, space: plan.data, ...describeBlockers(blockers) },
         human: formatBlock(style, `${style.section("Plan:")} open space '${style.accent(space.name)}'`, [
@@ -92,7 +92,7 @@ async function worktreeSource(input: OpenInput, name: string | undefined): Promi
   }
   return {
     mux: chooseMux(input, workspace.config),
-    space: worktreeSpec(input, target, worktree),
+    space: await worktreeSpec(input, target, worktree),
     details: { kind: "worktree", repo: summarize(repo), worktree },
     warnings: withoutRepeats(target.warnings),
   };
@@ -108,10 +108,10 @@ async function cwdSource(input: OpenInput, dir: string): Promise<SpaceSource> {
   const mux = chooseMux(input, workspace.config);
   // With --layout, the repo has no say, so its config can't get in the way.
   const repo = flags.layout === undefined ? await repoAround(workspace, cwd) : null;
-  const layout = resolveLayout({ config: workspace.config, repo, layout: flags.layout, agent: flags.agent });
+  const layout = await standaloneLayout(workspace.config, { repo, layout: flags.layout, agent: flags.agent });
   return {
     mux,
-    space: { name, cwd, select: !flags["dont-focus"], layout },
+    space: { name, cwd, select: !flags["dont-focus"], ...layout },
     details: { kind: "cwd" },
     warnings: withoutRepeats([...homeWarnings(workspace.homes), ...(repo?.warnings ?? [])]),
   };

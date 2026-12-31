@@ -32,7 +32,7 @@ The first match wins:
 ## Rules for every file
 
 - A field bench doesn't know is an error, at every level.
-- Names of homes, repos, members, layouts, and `default_agent` start with a letter or digit and use only letters, digits, `.`, `_`, and `-`. Quote names that contain a dot: `[layouts."my.layout"]`.
+- Names of homes, repos, members, layouts, and agents start with a letter or digit and use only letters, digits, `.`, `_`, and `-`. Quote names that contain a dot: `[layouts."my.layout"]`.
 - Paths are absolute or start with `~/`. Only [`worktree_dir`](#worktree-directory) can also be relative.
 - Strings can't be empty or blank, except arguments after the first in a command.
 - Commands are lists: the program, then its arguments. bench doesn't pass them through a shell. For pipes, globs, or variables, name one yourself: `["sh", "-c", "tail -f *.log | grep error"]`.
@@ -68,11 +68,12 @@ protected_refs = ["main"]
 | `remote` | string | `origin` | Git remote that bench compares with, and whose `HEAD` can name the [default branch](#default-branch). No spaces or `/`, and no `-` at the start |
 | `merge_strategy` | string | `ff-only` | What `bench wt merge` does when the target has new commits: `ff-only` refuses, `rebase` rebases the branch first. `--ff-only` and `--rebase` win over it |
 | `default_layout` | string | none | Name of a layout in `[layouts]` |
-| `default_agent` | string | none | Agent for the layout tab with `role = "agent"`, unless `--agent` names another |
+| `default_agent` | string | none | [Agent](agents.md#which-agent) for the layout tab with `role = "agent"`, unless `--agent` names another. Has to be built in, or in `[agents]` |
 | `mux` | string | none | Terminal multiplexer for [sessions](sessions.md#choose-a-multiplexer), such as `herdr`. `--mux` and `BENCH_MUX` win over it |
 | `trusted_roots` | list of paths | `[]` | See [Trust](#trust) |
 | `[homes]` | name = path | none | Your [homes](#homes) |
 | `[home_extensions.<home>.members.<name>]` | table | none | Extra [members](#homes) for a home |
+| `[agents.<name>]` | table | none | Your own [agents](agents.md#your-own-agents), or other commands for the built-in ones. Its only field is `command` |
 | `[layouts.<name>]` | table | none | Named [layouts](#layouts) |
 | `[repos.<name>]` | table | none | [Named repos](#named-repos) |
 
@@ -100,6 +101,7 @@ In `[homes]`, `[repos.<name>]`, and members, `path` is the root of a repo: the b
 | `worktree_dir`, `remote`, `merge_strategy`, `default_layout`, `default_agent`, `mux` | The local value replaces the main one |
 | `trusted_roots` | Both lists count |
 | `[homes]` | Local adds homes. The same name replaces the path |
+| `[agents]` | Local adds agents. The same name replaces the whole entry |
 | `[layouts]` | Local adds layouts. The same name replaces the whole layout |
 | `[home_extensions]` | Local adds members. The same member name replaces the member, except `protected_refs`, which add up |
 | `[repos]` | Local adds repos. For the same name, it replaces the fields and hook phases it sets, except `protected_refs`, which add up. It needs `path` only for a new name |
@@ -270,6 +272,10 @@ depends_on = ["app", "lib"]
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `members` | table | none | One table per member |
+| `allowed_agents` | list of names | any agent | The only [agents](agents.md#which-agent) the home's sessions can run. At least one |
+| `default_agent` | string | your global one | Agent for the home's sessions. Has to be in `allowed_agents`, if that is set |
+
+bench has to know every agent the home names: built in, or in your `[agents]`. Otherwise it is a `CONFIG_ERROR` for the `config` commands and for a session that needs an agent, and a warning when you only work on the repo.
 
 Each member:
 
@@ -318,7 +324,7 @@ Each tab:
 
 A tab sets `command`, `role`, or neither. With neither, it is a plain shell.
 
-Only `role` makes a tab the agent's tab. Its name never does. bench can't launch such a tab yet: [`session open`](sessions.md#which-layout) stops with `NOT_IMPLEMENTED`.
+Only `role` makes a tab the agent's tab. Its name never does. [agents.md](agents.md) explains which agent it gets.
 
 A repo can have a layout of its own in `.bench.toml`:
 

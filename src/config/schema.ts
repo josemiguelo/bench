@@ -69,6 +69,10 @@ export interface MemberConfig {
 
 /** A [home] table, which makes a repo a home. It can be empty. */
 export interface HomeConfig {
+  /** The only agents its sessions can run. Any agent when it isn't set. */
+  allowed_agents?: string[];
+  /** For its sessions, before the global one. */
+  default_agent?: string;
   members: MemberConfig[];
 }
 
@@ -80,6 +84,14 @@ export interface BenchFile extends RepoSettings {
 export interface HomePointer {
   id: string;
   bare_path: string;
+  source: string;
+}
+
+/** An [agents.<name>] table. */
+export interface NamedAgent {
+  name: string;
+  /** Only a built-in agent can leave it out. */
+  command?: string[];
   source: string;
 }
 
@@ -109,6 +121,7 @@ export interface GlobalFile {
   trusted_roots?: string[];
   homes: HomePointer[];
   home_extensions: { home: string; members: MemberConfig[] }[];
+  agents: NamedAgent[];
   layouts: NamedLayout[];
   repos: RepoTable[];
 }
@@ -122,7 +135,7 @@ export interface FileContext {
 // The parsers report every problem and return whatever is valid. A caller that needs a valid
 // config checks for reported issues.
 
-export function parseGlobalFile(reader: TableReader, context: FileContext): GlobalFile {
+export function parseGlobalFile(reader: TableReader, context: FileContext, builtinAgents: readonly string[]): GlobalFile {
   const { source, home } = context;
   const file: GlobalFile = {
     worktree_dir: parseWorktreeDir(reader),
@@ -134,6 +147,7 @@ export function parseGlobalFile(reader: TableReader, context: FileContext): Glob
     trusted_roots: reader.absolutePaths("trusted_roots", home)?.map(canonicalPath),
     homes: [],
     home_extensions: [],
+    agents: [],
     layouts: [],
     repos: [],
   };
@@ -151,6 +165,17 @@ export function parseGlobalFile(reader: TableReader, context: FileContext): Glob
     if (extension === undefined) continue;
     file.home_extensions.push({ home: id, members: parseMembers(extension, context) });
     extension.rejectUnknown();
+  }
+
+  const agents = reader.table("agents");
+  for (const name of agents?.names() ?? []) {
+    const validName = agents!.checkName(name);
+    const agent = agents!.table(name);
+    if (agent === undefined) continue;
+    if (!builtinAgents.includes(name)) agent.require("command");
+    const command = agent.argv("command");
+    agent.rejectUnknown();
+    if (validName) file.agents.push(defined({ name, command, source }));
   }
 
   const layouts = reader.table("layouts");
@@ -278,8 +303,14 @@ function parseLayout(reader: TableReader): Layout {
 
 function parseHome(reader: TableReader, context: FileContext): HomeConfig {
   const members = parseMembers(reader, context);
+  const allowed_agents = reader.ids("allowed_agents");
+  if (allowed_agents?.length === 0) reader.report("allowed_agents", "needs at least one agent");
+  const default_agent = reader.id("default_agent");
+  if (allowed_agents?.length && default_agent !== undefined && !allowed_agents.includes(default_agent)) {
+    reader.report("default_agent", `is '${default_agent}', which isn't in allowed_agents`);
+  }
   reader.rejectUnknown();
-  return { members };
+  return defined({ members, allowed_agents, default_agent });
 }
 
 function parseMembers(reader: TableReader, { source, home }: FileContext): MemberConfig[] {

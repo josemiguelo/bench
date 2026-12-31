@@ -75,7 +75,7 @@ Fields that aren't set are absent.
 
 | Command | `data` |
 | --- | --- |
-| `config show` | `config_dir`, `exists`, `files[]`, the global settings, `trusted_roots[]`, `homes[]`, `layouts[]`, `repos[]`, `origins`, `repo` |
+| `config show` | `config_dir`, `exists`, `files[]`, the global settings, `trusted_roots[]`, `homes[]`, `agents[]` (`name`, `command`, `source`), `layouts[]`, `repos[]`, `origins`, `repo` |
 | `config validate` | `config_dir`, `exists`, `files[]`, `valid` (always `true`), `counts` (`homes`, `layouts`, `repos`), `repos[]` (`name`, `bench_file`, `trusted`): the homes, and the current or `--repo` repo |
 | `wt list` | `repos[]`: a repo with `worktrees[]`, or `name`, `path`, and `error` (`code`, `message`, `details`) |
 | `wt show` | `repo` and `worktree` |
@@ -92,7 +92,7 @@ Fields that aren't set are absent.
 
 **Worktrees.** Fields are in [worktrees.md](worktrees.md#fields).
 
-When a `.bench.toml` overrides a setting from `[repos.<name>]`, `warnings` names the setting and both files. A `.bench.toml` with an unknown layout name is a `CONFIG_ERROR` for the `config` commands and a warning for the `wt` commands.
+When a `.bench.toml` overrides a setting from `[repos.<name>]`, `warnings` names the setting and both files. A `.bench.toml` with an unknown layout or agent name is a `CONFIG_ERROR` for the `config` commands and a warning for the `wt` commands.
 
 An invalid global config stops every command that reads it with `CONFIG_ERROR`. A home with a problem is an error for the `config` commands, `wt merge`, `wt remove`, a `session finish` with repos, and a `session drop` that removes worktrees, also with `--plan`: it could protect the branch. For the other commands it is a warning.
 
@@ -106,8 +106,8 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 | --- | --- |
 | `session open` | `kind`: `worktree`, with `repo` and `worktree`, or `cwd`, for `--cwd`. Then `space` (an opened space) |
 | `session open --plan` | `kind` and what comes with it, `plan` (always `true`), `space` (a planned space), `can_proceed`, `blockers[]` |
-| `session open --home` | `kind` (`home`), `action` (`created` or `reused`), `session` (a session), `state_path`, `space` (an opened space) or null |
-| `session open --home --plan` | `kind` (`home`), `plan` (always `true`), `action` (`create` or `reuse`), `session` (`id`, `home`, `topic`, `home_repo`), `state_path`, `space` (a planned space) or null, `can_proceed`, `blockers[]` |
+| `session open --home` | `kind` (`home`), `action` (`created` or `reused`), `session` (a session), `state_path`, `space` (an opened space) or null, `agent` (`name`, `mode`: `fresh` or `resume`, `run_id`, `conversation_id` or null) or null when bench launched none |
+| `session open --home --plan` | `kind` (`home`), `plan` (always `true`), `action` (`create` or `reuse`), `session` (`id`, `home`, `topic`, `home_repo`), `state_path`, `space` (a planned space) or null, `agent` (`name`, `mode`, `conversation_id` to resume or null, `argv`) or null, `can_proceed`, `blockers[]` |
 | `session list` | `sessions[]` (a session with `state_path`), `unreadable[]` (`path`, `error`). With `--live` also `mux`, `untracked_spaces[]` (`id`, `name`, `cwd`, `machine`) or null when unknown, and the space status in each session |
 | `session inspect` | `session`, `source` (`argument`, `BENCH_SESSION_ID`, or `terminal`), `state_path`, `reading`, `member_states[]`. With `--live` also `mux` and the space status |
 | `session add-repo` | `session` as it is saved now, `state_path`, `repo`, `member` (a member), `worktree`, `hooks[]` (results) |
@@ -126,12 +126,14 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 | `session close --in --plan` | The same as `session close --plan`, and `session` |
 | `session close-tab` | `mux`, `closed`, then `id`, `name`, and `space` (`id`, `name`), or `reason`: `not_open` |
 | `session close-tab --plan` | `plan` (always `true`), `mux`, `action` (`close`, `not_open`, or `unknown`), `tab` (`id`, `name`) or null, `space` (`id`, `name`) or null, `can_proceed`, `blockers[]` |
+| `agent record-run` | `session` (`id`, `home`, `topic`), `agent`, `run_id`, `conversation_id`, `started_at`, `confirmed_at`, `already_confirmed`, `state_path` |
 
 `mux` is the name of the multiplexer. It is in the `space` of `session open` and the `tab` of `session open-tab`, or next to `action` or `closed`.
 
-- **An opened space** has `mux`, `action` (`created` or `reused`), `id`, `name`, `cwd`, `selected`, `tabs[]` (`id`, `name`), and `layout` (`name`, `source`, `agent`, each can be null). `agent` is null unless a tab has `role = "agent"`. A reused space can have other tabs than the layout.
-- **A planned space** has `mux`, `action` (`create`, `reuse`, or `unknown`), `id` or null, `name`, `cwd`, `select`, `layout`, `tabs[]` (`name`, `argv`, `role`: `agent` or null, `focus`), and `error` when the action is `unknown`. A tab's `argv` is null for a plain shell, and when it has a `role`. For a home session, `cwd` is null when bench can't tell the checkout. `layout` is null, with no tabs, when you don't trust the home.
-- **A session** has `id` (`<home>/<topic>`), `home`, `topic`, `home_repo` (`path`, `default_branch`, `reading_cwd`, `base_oid`), `space` (`mux`, `space_id`, `space_name`) or null, `members[]`, `created_at`, and `updated_at`. In a plan, the fields of `home_repo` that bench can't tell are null.
+- **An opened space** has `mux`, `action` (`created` or `reused`), `id`, `name`, `cwd`, `selected`, `tabs[]` (`id`, `name`), and `layout` (`name`, `source`, `agent`, each can be null). `agent` is null unless a tab has `role = "agent"`, and in a plan when bench can't tell which one. A reused space can have other tabs than the layout.
+- **A planned space** has `mux`, `action` (`create`, `reuse`, or `unknown`), `id` or null, `name`, `cwd`, `select`, `layout`, `tabs[]` (`name`, `argv`, `role`: `agent` or null, `focus`), and `error` when the action is `unknown`. A tab's `argv` is null for a plain shell. With a `role`, it is what launches the agent, or null when a blocker says why bench can't. `<new-uuid>` in it stands for an id that bench makes up when it opens the session. For a home session, `cwd` is null when bench can't tell the checkout. `layout` is null, with no tabs, when you don't trust the home.
+- **A session** has `id` (`<home>/<topic>`), `home`, `topic`, `home_repo` (`path`, `default_branch`, `reading_cwd`, `base_oid`), `space` (`mux`, `space_id`, `space_name`, `agent_tab_id` or null) or null, `agent`, `members[]`, `created_at`, and `updated_at`. In a plan, the fields of `home_repo` that bench can't tell are null.
+- **A session's `agent`** has `active`, the name of the agent it works with or null, and `runs`, the last launch of each agent by name: `run_id`, `conversation_id` or null, `started_at`, and `confirmed_at` or null until the agent [reports](agents.md#report-the-conversation) the conversation.
 - **A member** has `id`, `self` (whether it is the home repo itself), `repo_path`, `handle`, `worktree_path`, `branch`, `base` and `base_oid` (both null for a branch that existed), `created` (whether bench created the worktree; false with `--adopt`), and `added_at`.
 - **`member_states[]`** has each member's worktree as it is now: `id`, `exists`, `branch` or null, `head_oid` or null, `status`: `clean`, `dirty`, or `unknown`, with `status_reason`.
 - **A fix** has `kind`, `message`, and: for `clear_space` a `reason`: `space_closed` or `space_mismatch`; for `update_space_name` `from` and `to`; for `remove_member` `id` and `worktree_path`; for `update_member_branch` `id`, `from`, and `to`.
@@ -208,7 +210,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `UNKNOWN_FLAG` | 2 | The flag doesn't exist |
 | `MISSING_FLAG_VALUE` | 2 | A flag needs a value and has none |
 | `UNEXPECTED_FLAG_VALUE` | 2 | A boolean flag was given a value |
-| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, bench can't use its state directory, a path in it leads to a linked worktree, a home has a problem during `wt merge`, `wt remove`, `session finish`, or `session drop`, `wt add` has no usable `worktree_dir`, or the home of a session isn't trusted or has no `[home]` |
+| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, bench can't use its state directory, a path in it leads to a linked worktree, a home has a problem during `wt merge`, `wt remove`, `session finish`, or `session drop`, `wt add` has no usable `worktree_dir`, the home of a session isn't trusted or has no `[home]`, or a layout needs an agent and nothing names one, or the home doesn't allow it |
 | `NOT_IN_GIT_REPO` | 1 | The current directory, or the `--repo` path, isn't in a git repo |
 | `REPO_NOT_FOUND` | 1 | The `--repo` path doesn't exist, or no home, named repo, or member has this name |
 | `AMBIGUOUS_REPO` | 1 | The `--repo` name stands for more than one repo |
@@ -237,9 +239,10 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `HOME_NOT_FOUND` | 1 | `[homes]` has no home with this name |
 | `SESSION_NOT_FOUND` | 1 | There is no such session, or you named none and bench can't tell which one you mean |
 | `AMBIGUOUS_SESSION` | 1 | The terminal's space belongs to more than one session |
-| `MANAGED_SESSION` | 1 | The space, or the space this is the last tab of, belongs to a session. Only `session close --in` closes it |
-| `STATE_ERROR` | 1 | bench can't read or save a session file, or the session was created in another checkout |
-| `NOT_IMPLEMENTED` | 1 | Launching a tab with `role = "agent"` is planned but not available yet |
+| `MANAGED_SESSION` | 1 | The space, or the space this is the last tab of, belongs to a session. Only `session close --in` closes it. Or bench launched the session's agent in the tab |
+| `STATE_ERROR` | 1 | bench can't read or save a session file, or the session was created in another checkout. Or `agent record-run` got a run or conversation that isn't the session's |
+| `UNKNOWN_AGENT` | 1 | The agent is neither built in nor in `[agents]` |
+| `SESSION_AGENT_CONFLICT` | 1 | The session already works with another agent than `--agent` |
 | `INTERNAL_ERROR` | 1 | bench hit a bug |
 
 ## Global flags

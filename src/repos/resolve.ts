@@ -56,13 +56,13 @@ export interface ResolvedRepo {
   /** Set when the repo is itself a home. */
   home?: HomeConfig;
   memberships: Membership[];
-  /** Overridden [repos.<name>] settings, and a layout name that doesn't exist. */
+  /** Overridden [repos.<name>] settings, and names of layouts and agents that don't exist. */
   warnings: string[];
 }
 
 /**
  * Applies every config layer to a repo. Throws CONFIG_ERROR when its .bench.toml is invalid. An
- * unknown layout is only a warning, so commands that open a layout must check `layout` themselves.
+ * unknown layout or agent is only a warning, so commands that open one must check it themselves.
  */
 export async function resolveRepo(
   workspace: Workspace,
@@ -121,7 +121,7 @@ export async function applyLayers(
     origins,
     home: bench.home,
     memberships,
-    warnings: [...loaded.layout_issues.map(formatIssue), ...describeOverrides(entry, loaded)],
+    warnings: [...loaded.name_issues.map(formatIssue), ...describeOverrides(entry, loaded)],
   };
 }
 

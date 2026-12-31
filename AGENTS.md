@@ -43,6 +43,9 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/repos/add.ts` | Planning a new worktree together with its hooks |
 | `src/repos/merge.ts` | Planning and merging a branch together with its hooks |
 | `src/repos/remove.ts` | Planning and removing a worktree together with its hooks |
+| `src/agents/types.ts` | What bench needs from a coding agent: `AgentConnector` |
+| `src/agents/registry.ts` | The built-in agents, finding one, and the command that launches it |
+| `src/agents/connectors/` | One file for each agent, and one for those in the config |
 | `src/mux/types.ts` | What bench needs from a terminal multiplexer: `MuxConnector` |
 | `src/mux/registry.ts` | The built-in connectors, and choosing one |
 | `src/mux/connectors/` | One file for each multiplexer |
@@ -51,6 +54,8 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/sessions/types.ts` | The session record, as saved and as shown |
 | `src/sessions/store.ts` | Session ids, and reading and writing their files |
 | `src/sessions/resolve.ts` | Which session a command is about |
+| `src/sessions/agents.ts` | Which agent a session gets, and which conversation it goes back to |
+| `src/sessions/runs.ts` | Saving the conversation an agent reports |
 | `src/sessions/lifecycle.ts` | Opening, closing, and observing home sessions |
 | `src/sessions/members.ts` | Adding repos to a session, and what became of their worktrees |
 | `src/sessions/teardown.ts` | What dropping and finishing a session share |
@@ -67,6 +72,7 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `docs/cli-contract.md` | Public CLI behavior |
 | `docs/config.md` | Public config format |
 | `docs/sessions.md` | What `bench session` opens and closes, and how to add a connector |
+| `docs/agents.md` | How bench launches agents, and how to add one |
 | `docs/connectors/` | One page for each multiplexer |
 | `docs/worktrees.md` | What `bench wt` reports and changes |
 | `src/testing/` | Test helpers, never imported by the app |
@@ -77,7 +83,7 @@ Tests sit next to the code they cover, as `*.test.ts`.
 
 - `src/core/` never imports from the other folders.
 - `src/config/` and `src/git/` import only from `src/core/`. They never import from each other.
-- `src/repos/` combines config and git. It never imports from `src/cli/`.
+- `src/repos/` combines config and git, and checks the agents a home names. It never imports from `src/cli/`.
 - Only `src/git/exec.ts` starts git. Everything else takes a `Git` runner as an argument. Only `src/core/hooks.ts` and the files in `src/mux/connectors/` start other programs.
 - Every git call that reads goes through `gitRead`. Only `runCommand` in `src/git/mutate.ts` changes a repo, and it runs exactly the command `--plan` shows. Nothing prunes or fetches.
 - Commands that change a repo hold its lock, and plan inside it. `--plan` takes no lock and writes nothing. Tests compare snapshots of the disk.
@@ -104,12 +110,16 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - `src/mux/` never imports from `src/cli/`. Everything a multiplexer needs, such as its programs, variables, and hints, stays in its file in `src/mux/connectors/`. Only `src/mux/registry.ts` imports those files. A test checks both.
 - bench calls the directory of a space or tab `cwd`, as in `--cwd`. A connector translates to and from its multiplexer's own word.
 - Connectors do single steps. What is safe to reuse or close is decided in `src/mux/spaces.ts`, for all of them.
+- `src/agents/` imports only from `src/core/` and `src/config/`. The flags and hook fields of an agent stay in its file in `src/agents/connectors/`, which only `src/agents/registry.ts` imports. A test checks both.
+- Never resume an agent's latest conversation, only the exact id a session saved. All sessions of a home share a directory. `recordRun` is the only code that takes an id from an agent, and it never replaces one.
+- A session's run is saved together with its agent's tab, under the session's lock. `recordRun` waits for that lock, because an agent can report before its space is complete. Nothing else waits for a lock.
+- Only agents of home sessions get `BENCH_*` variables. Others are launched as they are, without a record.
 - Never pick a multiplexer by guessing. It comes from `--mux`, `BENCH_MUX`, or the config. Only `bench session` needs one, and `list`, `inspect`, and `open --no-mux-space` work without.
-- `src/config/` gets the names of the multiplexers as an argument, because it can't import from `src/mux/`.
+- `src/config/` gets the names of the multiplexers and built-in agents as an argument, because it can't import from `src/mux/` or `src/agents/`.
 - `src/cli/` never imports from `src/main.ts`.
-- Only `src/cli/output.ts` writes to stdout or stderr, always through `CliIo`.
+- Only `src/cli/output.ts` writes to stdout or stderr or reads stdin, always through `CliIo`.
 - Only `src/cli/style.ts` contains ANSI escape codes or names a color. Everything else calls a role, such as `style.warn`, on the `Style` it gets. Only `runCli` decides whether color is on.
-- Only the entrypoint block in `src/main.ts` reads `process.argv` or sets the exit code, and only `runCli` reads `process.env` or the current directory. Commands get `env`, `cwd`, and `style` as input. Everything else throws `BenchError`.
+- Only the entrypoint block in `src/main.ts` reads `process.argv` or sets the exit code, and only `runCli` reads `process.env` or the current directory. Commands get `env`, `cwd`, `style`, and `readStdin` as input. Everything else throws `BenchError`.
 - `COMMAND_GROUPS` in `src/cli/help.ts` is the only command list. Help and dispatch both read it.
 
 ## Add a command

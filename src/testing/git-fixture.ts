@@ -16,6 +16,9 @@ export const GIT_ENV = {
   BENCH_HERDR_APP: "/nonexistent/herdr-app",
 } satisfies Env;
 
+/** What bench supports by itself, for reading a config. */
+export const BUILT_INS = { muxes: ["herdr", "mock"], agents: ["agy", "claude", "codex"] };
+
 /** Creates a temporary directory. Canonical, because the macOS one sits behind a symlink. */
 export function makeScratch(prefix: string): string {
   return realpathSync(mkdtempSync(join(tmpdir(), prefix)));

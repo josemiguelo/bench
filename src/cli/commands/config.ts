@@ -105,7 +105,7 @@ async function loadValid(input: Pick<CommandInput, "env" | "cwd"> & { flags: Fla
     throw issues.length > 0 ? configError(issues) : error;
   });
   const bench = location === null ? null : await loadBenchFile(workspace, location);
-  if (bench !== null) issues.push(...bench.issues, ...bench.layout_issues);
+  if (bench !== null) issues.push(...bench.issues, ...bench.name_issues);
   if (issues.length > 0) throw configError(issues);
 
   const resolved = location !== null && bench !== null ? await applyLayers(workspace, location, homes, bench) : null;
@@ -136,6 +136,10 @@ function formatConfig(style: Style, config: GlobalConfig, homes: readonly Loaded
       : [
           formatBlock(style, style.section("Global config"), globalFields(style, config)),
           formatSection(style, "Homes", homes, (home) => [home.id, homeFields(style, home)]),
+          formatSection(style, "Agents", config.agents, ({ name, command, source }) => [
+            name,
+            [["command", command === undefined ? style.dim("the built-in one") : formatArgv(style, command)], ["source", style.dim(source)]],
+          ]),
           formatSection(style, "Layouts", config.layouts, (layout) => [
             layout.name,
             [...layoutFields(style, layout), ["source", style.dim(layout.source)]],
@@ -183,9 +187,18 @@ function homeFields(style: Style, home: LoadedHome): Field[] {
   return [
     ["bare_path", home.bare_path],
     ["trusted", formatTrusted(style, home.trusted)],
+    ...agentFields(home),
     ["members", formatMembers(style, home.members)],
     ["bench_file", orNone(style, home.bench_file)],
     ["source", style.dim(home.source)],
+  ];
+}
+
+/** Only what the home sets. */
+function agentFields({ allowed_agents, default_agent }: Pick<LoadedHome, "allowed_agents" | "default_agent">, prefix = ""): Field[] {
+  return [
+    ...(allowed_agents === undefined ? [] : ([[`${prefix}allowed_agents`, allowed_agents.join(", ")]] satisfies Field[])),
+    ...(default_agent === undefined ? [] : ([[`${prefix}default_agent`, default_agent]] satisfies Field[])),
   ];
 }
 
@@ -229,7 +242,7 @@ function repoFields(style: Style, repo: NonNullable<ValidConfig["repo"]>): Field
         repo.hooks[phase].map((hook) => withOrigin(style, `${phase}: ${formatHook(style, hook)}`, origins[`hooks.${phase}`])),
       ),
     ],
-    ...(repo.home === undefined ? [] : [["home members", formatMembers(style, repo.home.members)] satisfies Field]),
+    ...(repo.home === undefined ? [] : [...agentFields(repo.home, "home "), ["home members", formatMembers(style, repo.home.members)] satisfies Field]),
     ["member of", repo.memberships.map((member) => `${member.home}: ${formatMember(style, member)}`)],
   ];
 }

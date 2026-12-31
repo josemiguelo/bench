@@ -28,7 +28,8 @@ function setUp() {
     version: 1,
     ...FOO,
     home_repo: { path: home.path, default_branch: "main", reading_cwd: cwd, base_oid: "abc" },
-    space: { mux: "mock", space_id: "s1", space_name: "hq/foo" },
+    space: { mux: "mock", space_id: "s1", space_name: "hq/foo", agent_tab_id: "t" },
+    agent: { active: null, runs: {} },
     members: [{ id: "app", self: false, repo_path: app.path, handle: "foo", worktree_path: path, branch: "foo", base: "main", base_oid: "abc", created: true, added_at: NOW }],
     created_at: NOW,
     updated_at: NOW,
@@ -81,7 +82,7 @@ describe("the space", () => {
     const { mux, apply, saved } = setUp();
     mux.spaces[0]!.name = "work";
     expect((await apply()).applied).toMatchObject([{ kind: "update_space_name", from: "hq/foo", to: "work" }]);
-    expect(saved().space).toEqual({ mux: "mock", space_id: "s1", space_name: "work" });
+    expect(saved().space).toEqual({ mux: "mock", space_id: "s1", space_name: "work", agent_tab_id: "t" });
     for (const name of [null, "", "  "]) {
       mux.spaces[0]!.name = name;
       expect(await apply()).toMatchObject({ changed: false, manual_issues: [{ kind: "space_unnamed" }] });

@@ -9,7 +9,9 @@ import {
   type GlobalFile,
   type HomePointer,
   type MemberConfig,
+  type HomeConfig,
   type MergeStrategy,
+  type NamedAgent,
   type NamedLayout,
   parseBenchFile,
   parseGlobalFile,
@@ -48,6 +50,8 @@ export interface GlobalConfig {
   homes: HomePointer[];
   /** Extra members by home id. */
   home_extensions: Record<string, MemberConfig[]>;
+  /** Your own agents, and commands for the built-in ones. */
+  agents: NamedAgent[];
   layouts: NamedLayout[];
   repos: NamedRepo[];
   /** The file behind each single setting. Settings no file has are absent. */
@@ -59,8 +63,14 @@ export interface Checked<T> {
   issues: ConfigIssue[];
 }
 
-/** Reads and merges the global files. Returns whatever is valid, plus every issue. `muxNames` are the ones bench supports. */
-export function readGlobalConfig(configDir: string, home: string | undefined, muxNames: readonly string[]): Checked<GlobalConfig> {
+/** What bench supports by itself. This folder can't import the connectors. */
+export interface BuiltIns {
+  muxes: readonly string[];
+  agents: readonly string[];
+}
+
+/** Reads and merges the global files. Returns whatever is valid, plus every issue. */
+export function readGlobalConfig(configDir: string, home: string | undefined, builtIns: BuiltIns): Checked<GlobalConfig> {
   const issues: ConfigIssue[] = [];
   const config: GlobalConfig = {
     config_dir: configDir,
@@ -68,12 +78,14 @@ export function readGlobalConfig(configDir: string, home: string | undefined, mu
     trusted_roots: [],
     homes: [],
     home_extensions: {},
+    agents: [],
     layouts: [],
     repos: [],
     origins: {},
   };
 
   const homes = new Map<string, HomePointer>();
+  const agents = new Map<string, NamedAgent>();
   const layouts = new Map<string, NamedLayout>();
   const members = new Map<string, MemberConfig[]>();
   const extensionSources = new Map<string, string>();
@@ -94,13 +106,13 @@ export function readGlobalConfig(configDir: string, home: string | undefined, mu
     if (text === undefined) continue;
     config.files.push(source);
 
-    const file = parseToml(text, { source, home }, parseGlobalFile, issues);
+    const file = parseToml(text, { source, home }, (reader, context) => parseGlobalFile(reader, context, builtIns.agents), issues);
     if (file === undefined) {
       unreadable = true;
       continue;
     }
-    if (file.mux !== undefined && !muxNames.includes(file.mux)) {
-      issues.push({ file: source, field: "mux", message: `is '${file.mux}', which bench doesn't support; use ${muxNames.join(" or ")}` });
+    if (file.mux !== undefined && !builtIns.muxes.includes(file.mux)) {
+      issues.push({ file: source, field: "mux", message: `is '${file.mux}', which bench doesn't support; use ${builtIns.muxes.join(" or ")}` });
     }
     mergeScalars(config, file, source);
     config.trusted_roots = [...new Set([...config.trusted_roots, ...(file.trusted_roots ?? [])])];
@@ -114,6 +126,7 @@ export function readGlobalConfig(configDir: string, home: string | undefined, mu
       else repos.set(repo, { path, pathSource: source, layers });
     }
     for (const pointer of file.homes) homes.set(pointer.id, pointer);
+    for (const agent of file.agents) agents.set(agent.name, agent);
     for (const layout of file.layouts) layouts.set(layout.name, layout);
     for (const extension of file.home_extensions) {
       extensionSources.set(extension.home, source);
@@ -122,6 +135,7 @@ export function readGlobalConfig(configDir: string, home: string | undefined, mu
   }
 
   config.homes = [...homes.values()];
+  config.agents = [...agents.values()];
   config.layouts = [...layouts.values()];
   config.repos = [...repos].flatMap(([name, { path, pathSource, layers }]): NamedRepo[] => {
     if (path === undefined) return [];
@@ -140,6 +154,9 @@ export function readGlobalConfig(configDir: string, home: string | undefined, mu
     }
     if (config.default_layout !== undefined) {
       issues.push(...checkLayout(config, config.default_layout, config.origins.default_layout!, "default_layout"));
+    }
+    if (config.default_agent !== undefined) {
+      issues.push(...checkAgent([...builtIns.agents, ...agents.keys()], config.default_agent, config.origins.default_agent!, "default_agent"));
     }
     for (const { name, layout, origins } of config.repos) {
       issues.push(...checkLayout(config, layout, origins.layout!, fieldPath("repos", name, "layout")));
@@ -172,6 +189,20 @@ export function readGlobalConfig(configDir: string, home: string | undefined, mu
 export function checkLayout(config: GlobalConfig, layout: unknown, file: string, field: string): ConfigIssue[] {
   if (typeof layout !== "string" || config.layouts.some(({ name }) => name === layout)) return [];
   return [{ file, field, message: `names the layout '${layout}', which your global config doesn't declare` }];
+}
+
+function checkAgent(known: readonly string[], agent: string, file: string, field: string): ConfigIssue[] {
+  if (known.includes(agent)) return [];
+  return [{ file, field, message: `names the agent '${agent}', which bench doesn't know; add [${fieldPath("agents", agent)}] to your global config` }];
+}
+
+/** Checks that the agents a home names exist. `known` are the built-in ones, and yours. */
+export function checkHomeAgents(known: readonly string[], home: HomeConfig | undefined, file: string): ConfigIssue[] {
+  const { allowed_agents = [], default_agent } = home ?? {};
+  return [
+    ...allowed_agents.flatMap((agent, index) => checkAgent(known, agent, file, `home.allowed_agents[${index}]`)),
+    ...(default_agent === undefined ? [] : checkAgent(known, default_agent, file, "home.default_agent")),
+  ];
 }
 
 /** Parses the text of a .bench.toml. */

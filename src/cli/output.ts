@@ -2,13 +2,15 @@ import type { BenchError, ErrorCode, ErrorDetails } from "../core/errors.ts";
 import { formatStyledIssue } from "./format.ts";
 import type { Style } from "./style.ts";
 
-/** Where output goes. Tests inject their own writers. */
+/** Where output goes, and piped input comes from. Tests inject their own. */
 export interface CliIo {
   stdout(text: string): void;
   stderr(text: string): void;
   /** Whether each stream is a terminal. Absent means no. */
   readonly stdoutIsTTY?: boolean;
   readonly stderrIsTTY?: boolean;
+  /** Everything piped in. Empty when nothing is, such as on a terminal. */
+  readStdin?(): Promise<string>;
 }
 
 export const processIo: CliIo = {
@@ -20,6 +22,7 @@ export const processIo: CliIo = {
   get stderrIsTTY() {
     return Boolean(process.stderr.isTTY);
   },
+  readStdin: async () => (process.stdin.isTTY ? "" : Bun.stdin.text()),
 };
 
 export interface SuccessEnvelope {

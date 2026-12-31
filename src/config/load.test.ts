@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { ConfigIssue } from "../core/errors.ts";
-import { makeScratch, writeFiles } from "../testing/git-fixture.ts";
+import { BUILT_INS, makeScratch, writeFiles } from "../testing/git-fixture.ts";
 import { configError, readBenchFile, readGlobalConfig } from "./load.ts";
 
 const HOME = "/home/me";
@@ -16,14 +16,14 @@ function write(files: Record<string, string>): string {
 /** Loads a config that must be valid. */
 function load(config: string, local?: string) {
   const dir = write({ "config.toml": config, ...(local !== undefined && { "config.local.toml": local }) });
-  const { value, issues } = readGlobalConfig(dir, HOME, ["herdr"]);
+  const { value, issues } = readGlobalConfig(dir, HOME, BUILT_INS);
   expect(issues).toEqual([]);
   return { ...value, main: join(dir, "config.toml"), local: join(dir, "config.local.toml") };
 }
 
 const format = (issues: ConfigIssue[]) =>
   issues.map(({ field, message }) => [field, message].filter((part) => part !== undefined).join(": "));
-const globalIssues = (text: string) => format(readGlobalConfig(write({ "config.toml": text }), HOME, ["herdr"]).issues);
+const globalIssues = (text: string) => format(readGlobalConfig(write({ "config.toml": text }), HOME, BUILT_INS).issues);
 const bench = (text: string) => readBenchFile(text, { source: "/app/.bench.toml", home: HOME });
 const benchIssues = (text: string) => format(bench(text).issues);
 
@@ -33,13 +33,14 @@ describe("global config files", () => {
   test("a missing directory or an empty one is an empty config", () => {
     const dir = write({});
     for (const config_dir of [join(dir, "missing"), dir]) {
-      expect(readGlobalConfig(config_dir, HOME, ["herdr"])).toEqual({
+      expect(readGlobalConfig(config_dir, HOME, BUILT_INS)).toEqual({
         value: {
           config_dir,
           files: [],
           trusted_roots: [],
           homes: [],
           home_extensions: {},
+          agents: [],
           layouts: [],
           repos: [],
           origins: {},
@@ -50,18 +51,18 @@ describe("global config files", () => {
   });
 
   test("reads only config.toml and config.local.toml", () => {
-    const dir = write({ "other.toml": "bogus", "repos.d/app.toml": "bogus", "config.local.toml": 'default_agent = "a"' });
-    const { value, issues } = readGlobalConfig(dir, HOME, ["herdr"]);
+    const dir = write({ "other.toml": "bogus", "repos.d/app.toml": "bogus", "config.local.toml": 'default_agent = "codex"' });
+    const { value, issues } = readGlobalConfig(dir, HOME, BUILT_INS);
     expect(issues).toEqual([]);
     expect(value.files).toEqual([join(dir, "config.local.toml")]);
-    expect(value.default_agent).toBe("a");
+    expect(value.default_agent).toBe("codex");
   });
 
   test("reads every field", () => {
     const { main, ...config } = load(`
 worktree_dir = "trees"
 default_layout = "dev"
-default_agent = "alpha"
+default_agent = "claude"
 trusted_roots = ["~/code", "/srv/"]
 
 [homes]
@@ -88,7 +89,7 @@ hooks.post_add = [{ argv = ["true"] }]
     expect(config).toMatchObject({
       worktree_dir: "trees",
       default_layout: "dev",
-      default_agent: "alpha",
+      default_agent: "claude",
       trusted_roots: ["/home/me/code", "/srv"],
       homes: [{ id: "hq", bare_path: "/home/me/code/hq", source: main }],
       home_extensions: {
@@ -202,13 +203,13 @@ hooks.post_add = [{ argv = ["true"] }]
   });
 
   test("reports '~' without a home directory", () => {
-    const { issues } = readGlobalConfig(write({ "config.toml": 'trusted_roots = ["~"]' }), undefined, ["herdr"]);
+    const { issues } = readGlobalConfig(write({ "config.toml": 'trusted_roots = ["~"]' }), undefined, BUILT_INS);
     expect(format(issues)).toEqual(["trusted_roots[0]: uses '~', but HOME isn't set to an absolute path"]);
   });
 
   test("collects every issue, and reports invalid TOML once", () => {
     const dir = write({ "config.toml": "a = ", "config.local.toml": 'bogus = 1\ndefault_layout = "dev"\nworktree_dir = ""' });
-    const { issues } = readGlobalConfig(dir, HOME, ["herdr"]);
+    const { issues } = readGlobalConfig(dir, HOME, BUILT_INS);
     expect(issues.map(({ file }) => file)).toEqual(
       ["config.toml", "config.local.toml", "config.local.toml"].map((name) => join(dir, name)),
     );
@@ -224,7 +225,7 @@ hooks.post_add = [{ argv = ["true"] }]
     const dir = write({});
     mkdirSync(join(dir, "config.toml"));
     symlinkSync(join(dir, "gone"), join(dir, "config.local.toml"));
-    expect(format(readGlobalConfig(dir, HOME, ["herdr"]).issues)).toEqual([
+    expect(format(readGlobalConfig(dir, HOME, BUILT_INS).issues)).toEqual([
       "can't be read: it isn't a regular file",
       "is a broken link",
     ]);
@@ -234,13 +235,13 @@ hooks.post_add = [{ argv = ["true"] }]
 describe("config.local.toml", () => {
   test("replaces single settings and adds trusted roots", () => {
     const config = load(
-      'worktree_dir = "a"\ndefault_agent = "one"\ntrusted_roots = ["/x", "/y"]',
-      'default_agent = "two"\ntrusted_roots = ["/y", "/z"]',
+      'worktree_dir = "a"\ndefault_agent = "claude"\ntrusted_roots = ["/x", "/y"]',
+      'default_agent = "codex"\ntrusted_roots = ["/y", "/z"]',
     );
     expect(config).toMatchObject({
       files: [config.main, config.local],
       worktree_dir: "a",
-      default_agent: "two",
+      default_agent: "codex",
       trusted_roots: ["/x", "/y", "/z"],
       origins: { worktree_dir: config.main, default_agent: config.local },
     });
@@ -326,7 +327,7 @@ describe("config.local.toml", () => {
     expect(moved.repos).toMatchObject([{ name: "x", path: "/moved", origins: { path: moved.local } }]);
 
     const dir = write({ "config.local.toml": '[repos.x]\ndefault_branch = "a"' });
-    expect(format(readGlobalConfig(dir, HOME, ["herdr"]).issues)).toEqual(["repos.x.path: is required"]);
+    expect(format(readGlobalConfig(dir, HOME, BUILT_INS).issues)).toEqual(["repos.x.path: is required"]);
   });
 
   test("checks the merged result for paths that clash", () => {
@@ -335,7 +336,7 @@ describe("config.local.toml", () => {
       "config.local.toml": '[repos.hq]\npath = "/x"',
     });
     const [main, local] = [join(dir, "config.toml"), join(dir, "config.local.toml")];
-    expect(readGlobalConfig(dir, HOME, ["herdr"]).issues).toEqual([
+    expect(readGlobalConfig(dir, HOME, BUILT_INS).issues).toEqual([
       { file: local, field: "repos.hq.path", message: `is /x, but the home 'hq' in ${main} is /hq` },
       { file: main, field: "repos.x.path", message: `is the same repo as [repos.hq] in ${local}` },
     ]);
@@ -409,8 +410,10 @@ path = "~/code/app"
     ["home = 1", "home: must be a table"],
     ["[home]\nid = 'a'", "home.id: isn't a field"],
     ["[home]\nenv_var = 'HQ'", "home.env_var: isn't a field"],
-    ["[home]\nallowed_agents = ['a']", "home.allowed_agents: isn't a field"],
-    ["[home]\ndefault_agent = 'a'", "home.default_agent: isn't a field"],
+    ["[home]\nallowed_agents = []", "home.allowed_agents: needs at least one agent"],
+    ["[home]\nallowed_agents = ['a', 'b c']", "home.allowed_agents[1]: isn't a valid name"],
+    ["[home]\nallowed_agents = ['a', 'a']", "home.allowed_agents[1]: repeats 'a'"],
+    ["[home]\nallowed_agents = ['a']\ndefault_agent = 'b'", "home.default_agent: is 'b', which isn't in allowed_agents"],
     ["[home]\nself_review_prefix = 'X'", "home.self_review_prefix: isn't a field"],
     ["[home.members.x]", "home.members.x.path: is required"],
     ["[home.members.x]\npath = 'x'", "home.members.x.path: must be an absolute path"],
@@ -456,9 +459,45 @@ test("configError drops repeats and groups issues by file", () => {
 
 test("mux: the local file wins, and both files are checked", () => {
   const dir = write({ "config.toml": 'mux = "one"', "config.local.toml": 'mux = "two"' });
-  const { value, issues } = readGlobalConfig(dir, HOME, ["one", "two"]);
+  const { value, issues } = readGlobalConfig(dir, HOME, { ...BUILT_INS, muxes: ["one", "two"] });
   expect(issues).toEqual([]);
   expect(value.mux).toBe("two");
   expect(value.origins.mux).toBe(join(dir, "config.local.toml"));
-  expect(format(readGlobalConfig(dir, HOME, ["two"]).issues)).toEqual(["mux: is 'one', which bench doesn't support; use two"]);
+  expect(format(readGlobalConfig(dir, HOME, { ...BUILT_INS, muxes: ["two"] }).issues)).toEqual(["mux: is 'one', which bench doesn't support; use two"]);
+});
+
+describe("agents", () => {
+  test("can be yours, or change the command of a built-in one, and the local file wins", () => {
+    const { agents, default_agent, main, local } = load(
+      'default_agent = "mine"\n[agents.mine]\ncommand = ["mine", ""]\n[agents.claude]\ncommand = ["claude", "--x"]\n[agents.codex]\n',
+      '[agents.claude]\ncommand = ["wrapper"]\n',
+    );
+    expect(default_agent).toBe("mine");
+    expect(agents).toEqual([
+      { name: "mine", command: ["mine", ""], source: main },
+      { name: "claude", command: ["wrapper"], source: local },
+      { name: "codex", source: main },
+    ]);
+  });
+
+  test.each([
+    ["[agents.mine]", "agents.mine.command: is required"],
+    ["[agents.mine]\ncommand = []", "agents.mine.command: must start with the program to run"],
+    ["[agents.claude]\ncommand = 'claude'", "agents.claude.command: must be a list"],
+    ["[agents.claude]\nresume = true", "agents.claude.resume: isn't a field bench knows"],
+    ["[agents.'a b']\ncommand = ['x']", 'agents."a b": isn\'t a valid name'],
+    ["default_agent = 'nope'", "default_agent: names the agent 'nope', which bench doesn't know"],
+  ])("rejects %j", (text, expected) => {
+    const found = globalIssues(text);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toStartWith(expected);
+  });
+
+  test("a home can limit them, and name its own default", () => {
+    expect(bench("[home]\nallowed_agents = ['codex', 'mine']\ndefault_agent = 'mine'")).toEqual({
+      value: { home: { members: [], allowed_agents: ["codex", "mine"], default_agent: "mine" } },
+      issues: [],
+    });
+    expect(bench("[home]\ndefault_agent = 'mine'").issues).toEqual([]);
+  });
 });

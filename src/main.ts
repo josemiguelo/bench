@@ -30,7 +30,12 @@ export async function runCli(
   const context: OutputContext = { io, json, command: route.path, stderrStyle: styleFor(io.stderrIsTTY) };
 
   try {
-    const { data, human, error, warnings = [] } = await dispatch(argv, route, { env, cwd, style: styleFor(io.stdoutIsTTY) });
+    const { data, human, error, warnings = [] } = await dispatch(argv, route, {
+      env,
+      cwd,
+      style: styleFor(io.stdoutIsTTY),
+      readStdin: async () => (await io.readStdin?.()) ?? "",
+    });
     if (error === undefined) {
       writeSuccess(context, data, human, warnings);
       return EXIT_OK;
@@ -74,7 +79,7 @@ function findRoute(argv: readonly string[]): Route {
 async function dispatch(
   argv: readonly string[],
   route: Route,
-  surroundings: Pick<CommandInput, "env" | "cwd" | "style">,
+  surroundings: Pick<CommandInput, "env" | "cwd" | "style" | "readStdin">,
 ): Promise<CommandResult> {
   const { group, commandName, command, path } = route;
   if (route.unknown !== undefined) {

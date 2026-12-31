@@ -7,7 +7,7 @@ import { withSessionLock } from "../core/lock.ts";
 import { createGit, type Git } from "../git/exec.ts";
 import { closeSpace } from "../mux/spaces.ts";
 import { loadHomes } from "../repos/workspace.ts";
-import { GIT_ENV, git, makeScratch, type RepoFixture, snapshot, writeFiles } from "../testing/git-fixture.ts";
+import { BUILT_INS, GIT_ENV, git, makeScratch, type RepoFixture, snapshot, writeFiles } from "../testing/git-fixture.ts";
 import { createHome, gitInventory, HOME_TABLE } from "../testing/home-fixture.ts";
 import { MockMux } from "../testing/mock-mux.ts";
 import {
@@ -51,7 +51,7 @@ async function setUp({ bench = HOME_TABLE, trusted = true, config: extra = "" } 
     calls.push([...args]);
     return run(args, env);
   };
-  const { value: config, issues } = readGlobalConfig(join(dir, "config"), dir, ["mock"]);
+  const { value: config, issues } = readGlobalConfig(join(dir, "config"), dir, BUILT_INS);
   expect(issues).toEqual([]);
   const workspace = { config, git: spy, cwd: dir, home: dir };
   const context: SessionContext = { workspace, homes: await loadHomes(workspace), stateDir: join(dir, "state") };
@@ -60,7 +60,7 @@ async function setUp({ bench = HOME_TABLE, trusted = true, config: extra = "" } 
   const open = (topic: string, { select = true, noMuxSpace = false, ...request }: Partial<SessionRequest> & { select?: boolean; noMuxSpace?: boolean } = {}) =>
     openSession(context, { home: "hq-a", topic, ...request }, noMuxSpace ? null : mux, select);
   const plan = async (topic: string, request: Partial<SessionRequest> = {}) => {
-    const planned = await planSession(context, { home: "hq-a", topic, ...request }, true);
+    const planned = await planSession(context, { home: "hq-a", topic, ...request });
     const { blockers, warnings, space } = await planSessionSpace(mux, planned, true);
     return { planned, space, codes: [...planned.blockers, ...blockers].map(({ code }) => code as string), warnings: [...planned.warnings, ...warnings] };
   };
@@ -81,7 +81,8 @@ describe("open", () => {
       version: 1,
       ...FOO,
       home_repo: { path: a.path, default_branch: "main", reading_cwd: cwd, base_oid: git(cwd, "rev-parse", "HEAD") },
-      space: { mux: "mock", space_id: "space1", space_name: "hq-a/foo" },
+      space: { mux: "mock", space_id: "space1", space_name: "hq-a/foo", agent_tab_id: null },
+      agent: { active: null, runs: {} },
       members: [],
       created_at: expect.any(String),
       updated_at: expect.any(String),
@@ -112,21 +113,6 @@ describe("open", () => {
     const { mux, open } = await setUp({ bench: `layout = "dev"\n${HOME_TABLE}`, config: 'default_layout = "ai"' });
     await open("foo");
     expect(mux.spaces[0]!.tabs.map(({ name }) => name)).toEqual(["edit", "sh"]);
-  });
-
-  test("refuses a tab with the agent role before it touches anything", async () => {
-    const { stateDir, mux, open, plan } = await setUp({ config: 'default_agent = "alpha"' });
-    mux.failing = ["listSpaces"];
-    await expect(open("foo", { layout: "ai" })).rejects.toMatchObject({ code: "NOT_IMPLEMENTED" });
-    expect(listSessions(stateDir).sessions).toEqual([]);
-    mux.failing = [];
-    const { codes, planned } = await plan("foo", { layout: "ai", agent: "beta" });
-    expect(codes).toEqual(["NOT_IMPLEMENTED"]);
-    expect(planned.layout).toMatchObject({ name: "ai", agent: "beta" });
-    await expect(open("foo", { agent: "beta" })).rejects.toMatchObject({ code: "USAGE_ERROR" });
-    // Nothing launches without a space.
-    expect(await open("foo", { layout: "ai", noMuxSpace: true })).toMatchObject({ action: "created", space: null });
-    expect(mux.changes).toEqual([]);
   });
 
   test("two topics at once share the default checkout, without new branches or worktrees", async () => {
