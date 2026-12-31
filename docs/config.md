@@ -296,9 +296,12 @@ Each tab:
 | `name` | string | required | Tab title |
 | `command` | command | none | Program to run, without a shell |
 | `shell` | string | none | Command line for `zsh -c`, for pipes and globs |
+| `role` | string | none | `"agent"` marks the tab for the agent. At most one per layout |
 | `focus` | boolean | `false` | Whether the tab starts focused. At most one per layout |
 
-A tab sets `command`, `shell`, or neither.
+A tab sets at most one of `command`, `shell`, and `role`. With none of them, it is a plain shell.
+
+Only `role` makes a tab the agent's tab. Its name never does. bench can't launch such a tab yet: [`session open`](sessions.md#which-layout) stops with `NOT_IMPLEMENTED`.
 
 A repo can have a layout of its own in `.bench.toml`:
 

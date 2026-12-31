@@ -13,10 +13,16 @@ export interface HookConfig {
   fail_closed: boolean;
 }
 
+/** What a tab can be for, instead of what it runs. */
+export const TAB_ROLES = ["agent"] as const;
+export type TabRole = (typeof TAB_ROLES)[number];
+
+/** Sets at most one of command, shell, and role. */
 export interface TabConfig {
   name: string;
   command?: string[];
   shell?: string;
+  role?: TabRole;
   focus: boolean;
 }
 
@@ -225,14 +231,27 @@ function parseLayout(reader: TableReader): Layout {
 
   const tabs: TabConfig[] = [];
   let focused: string | undefined;
+  let agentTab: string | undefined;
   for (const [index, tab] of (tabReaders ?? []).entries()) {
     tab.require("name");
     const name = tab.string("name");
     const command = tab.argv("command");
     const shell = tab.string("shell");
+    const roleName = tab.string("role");
+    const role = TAB_ROLES.find((known) => known === roleName);
     const focus = tab.boolean("focus") ?? false;
-    if (tab.has("command") && tab.has("shell")) {
-      reader.report("tabs", "sets both command and shell; keep one", index);
+    const uses = ["command", "shell", "role"].filter((key) => tab.has(key));
+    if (uses.length > 1) {
+      const names = uses.length === 2 ? `both ${uses.join(" and ")}` : "command, shell, and role";
+      reader.report("tabs", `sets ${names}; keep one`, index);
+    }
+    if (roleName !== undefined && role === undefined) {
+      tab.report("role", `must be ${TAB_ROLES.map((known) => `'${known}'`).join(" or ")}`);
+    }
+    if (role === "agent" && agentTab !== undefined) {
+      tab.report("role", `is already 'agent' for ${agentTab}; only one tab can have this role`);
+    } else if (role === "agent") {
+      agentTab = tab.path;
     }
     if (focus && focused !== undefined) {
       tab.report("focus", `is already true for ${focused}; only one tab can have focus`);
@@ -240,7 +259,7 @@ function parseLayout(reader: TableReader): Layout {
       focused = tab.path;
     }
     tab.rejectUnknown();
-    if (name !== undefined) tabs.push(defined({ name, command, shell, focus }));
+    if (name !== undefined) tabs.push(defined({ name, command, shell, role, focus }));
   }
   reader.rejectUnknown();
   return defined({ default_agent, tabs });

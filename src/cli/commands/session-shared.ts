@@ -113,8 +113,17 @@ export function viewPlanFields(style: Style, { mux, view, action, error }: ViewP
   ];
 }
 
-function formatViewTab(style: Style, { name, argv, focus }: ViewTab): string {
-  return `${style.bold(name)}: ${argv === null ? style.dim("shell") : formatArgv(style, argv)}${focus ? ` ${style.badge("focus")}` : ""}`;
+function formatViewTab(style: Style, { name, argv, role, focus }: ViewTab): string {
+  const runs = role !== null ? `role ${style.accent(role)}` : argv === null ? style.dim("shell") : formatArgv(style, argv);
+  return `${style.bold(name)}: ${runs}${focus ? ` ${style.badge("focus")}` : ""}`;
+}
+
+/** Why bench can't open the layout yet. Undefined when it can. */
+export function layoutBlocker({ tabs }: ViewLayout): BenchError | undefined {
+  if (!tabs.some(({ role }) => role === "agent")) return undefined;
+  return new BenchError("NOT_IMPLEMENTED", "Launching tabs with role = 'agent' isn't implemented yet.", {
+    hint: "Use a literal command or plain shell tab until agent launching is implemented.",
+  });
 }
 
 export interface ViewReport {
@@ -126,6 +135,9 @@ export interface ViewReport {
 /** Opens the view. Throws when nothing was opened; `error` means that only part of it worked. */
 export async function openView(style: Style, mux: MuxConnector, view: View): Promise<ViewReport> {
   const { name, cwd, select, layout } = view;
+  // Before the multiplexer does anything, so the tab never opens as a plain shell.
+  const blocker = layoutBlocker(layout);
+  if (blocker !== undefined) throw blocker;
   const { error, ...opened } = await openSpace(mux, { name, cwd, select, tabs: layout.tabs });
   const verb = opened.action === "created" ? "Opened" : "Found";
   return {

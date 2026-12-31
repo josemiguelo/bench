@@ -1430,6 +1430,80 @@ ${extra}`,
     expect((await call(feature, "session", "open", "--layout", "nope")).error.code).toBe("CONFIG_ERROR");
   });
 
+  describe("a tab with role = 'agent'", () => {
+    const ROLE = '[layouts.ai]\ntabs = [{ name = "helper", role = "agent", focus = true }, { name = "agent" }]\n';
+    const blocker = {
+      code: "NOT_IMPLEMENTED",
+      message: "Launching tabs with role = 'agent' isn't implemented yet.",
+      hint: "Use a literal command or plain shell tab until agent launching is implemented.",
+    };
+
+    test("shows in the config", async () => {
+      const { repo, env, call } = setUp(ROLE);
+      expect((await runIn(repo.path, env, "config", "show")).stdout).toContain("      helper: role agent (focus)\n      agent\n");
+      const { data } = await call(repo.path, "config", "show");
+      expect(data.layouts.find(({ name }: { name: string }) => name === "ai").tabs).toEqual([{ name: "helper", role: "agent", focus: true }, { name: "agent", focus: false }]);
+      expect(await runIn(repo.path, env, "config", "validate")).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(await call(repo.path, "config", "validate")).toMatchObject({ ok: true, data: { valid: true } });
+
+      const bad = setUp('[layouts.ai]\ntabs = [{ name = "a", role = "nope" }]');
+      const human = await runIn(bad.repo.path, bad.env, "config", "validate");
+      expect(human).toMatchObject({ exitCode: 1, stderr: expect.stringContaining("layouts.ai.tabs[0].role: must be 'agent'") });
+      expect((await bad.call(bad.repo.path, "config", "validate")).error).toMatchObject({
+        code: "CONFIG_ERROR",
+        details: { issues: [{ field: "layouts.ai.tabs[0].role", message: "must be 'agent'" }] },
+      });
+    });
+
+    test("is planned, but blocks", async () => {
+      const { repo, fake, env, call } = setUp(ROLE);
+      const argv = ["session", "open", "feature", "--layout", "ai", "--plan"];
+      const { exitCode, stdout } = await runIn(repo.path, env, ...argv);
+      expect(exitCode).toBe(0);
+      expect(stdout).toContain(`  tabs:
+    helper: role agent focus
+    agent: shell
+  can proceed: ✖ no
+  blockers:
+    ✖ NOT_IMPLEMENTED: ${blocker.message}
+`);
+      expect(await call(repo.path, ...argv)).toMatchObject({
+        exitCode: 0,
+        ok: true,
+        data: {
+          can_proceed: false,
+          blockers: [blocker],
+          view: {
+            action: "create",
+            layout: { name: "ai" },
+            tabs: [{ name: "helper", argv: null, role: "agent", focus: true }, { name: "agent", argv: null, role: null, focus: false }],
+          },
+        },
+      });
+      fake.fail({ ls: { stderr: "no window" } });
+      expect((await call(repo.path, ...argv)).data.blockers).toMatchObject([blocker, { code: "MUX_ERROR" }]);
+      expect(fake.changes).toEqual([]);
+    });
+
+    test("stops open before it asks the multiplexer anything", async () => {
+      const { repo, env, call, feature } = setUp(ROLE);
+      for (const target of [["feature"], ["--cwd", feature]]) {
+        expect(await call(repo.path, "session", "open", ...target, "--layout", "ai")).toMatchObject({ exitCode: 1, ok: false, error: blocker });
+      }
+      // The fake logs every call, also the ones that only read.
+      expect(existsSync(join(env.BENCH_HERDR_APP, "..", "calls.jsonl"))).toBe(false);
+    });
+
+    test("needs trust in a repo's own layout", async () => {
+      const { repo, fake, call, feature } = setUp();
+      writeFiles(repo.worktree("main"), { ".bench.toml": '[layout]\ntabs = [{ name = "helper", role = "agent" }]' });
+      for (const plan of [[], ["--plan"]]) {
+        expect(await call(feature, "session", "open", ...plan)).toMatchObject({ exitCode: 1, error: { code: "UNTRUSTED_LAYOUT" } });
+      }
+      expect(fake.changes).toEqual([]);
+    });
+  });
+
   test("open --cwd works on any directory", async () => {
     const { fake, call } = setUp();
     const folder = writeFiles(join(scratch, `folder-${count}`), { "a/file": "" });

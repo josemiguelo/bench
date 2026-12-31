@@ -1,5 +1,5 @@
 import type { GlobalConfig } from "../config/load.ts";
-import type { Layout, TabConfig } from "../config/schema.ts";
+import type { Layout, TabConfig, TabRole } from "../config/schema.ts";
 import { BenchError } from "../core/errors.ts";
 import type { ResolvedRepo } from "../repos/resolve.ts";
 
@@ -11,8 +11,10 @@ const AGENT_PROGRAM = /^[a-zA-Z0-9_.\/][a-zA-Z0-9_.\/+@-]*$/;
 
 export interface ViewTab {
   name: string;
-  /** Null for a plain shell. */
+  /** Null for a plain shell, or when the tab has a role. */
   argv: string[] | null;
+  /** What the tab is for. It never means a plain shell. */
+  role: TabRole | null;
   focus: boolean;
 }
 
@@ -74,11 +76,11 @@ function chooseLayout(
   });
 }
 
-function runsSomething({ command, shell }: TabConfig): boolean {
-  return command !== undefined || shell !== undefined;
+function runsSomething({ command, shell, role }: TabConfig): boolean {
+  return command !== undefined || shell !== undefined || role !== undefined;
 }
 
-function resolveTab({ name, command, shell, focus }: TabConfig, agent: string | null): ViewTab {
+function resolveTab({ name, command, shell, role, focus }: TabConfig, agent: string | null): ViewTab {
   const fill = (text: string): string => {
     if (!text.includes(AGENT)) return text;
     if (agent !== null) return text.replaceAll(AGENT, () => agent);
@@ -87,7 +89,7 @@ function resolveTab({ name, command, shell, focus }: TabConfig, agent: string | 
     });
   };
   const argv = command !== undefined ? command.map(fill) : shell !== undefined ? shellArgv(fill(shell)) : null;
-  return { name, argv, focus };
+  return { name, argv, role: role ?? null, focus };
 }
 
 export function shellArgv(line: string): string[] {

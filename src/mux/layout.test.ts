@@ -45,7 +45,7 @@ describe("which layout", () => {
       name: null,
       source: null,
       agent: null,
-      tabs: [{ name: "shell", argv: null, focus: true }],
+      tabs: [{ name: "shell", argv: null, role: null, focus: true }],
     });
   });
 
@@ -62,6 +62,7 @@ describe("trust", () => {
   test.each([
     ["command", { command: ["true"] }],
     ["shell", { shell: "true" }],
+    ["role", { role: "agent" as const }],
   ])("refuses an untrusted repo's own layout with a %s", (_, extra) => {
     const own = { tabs: [tab("plain"), tab("runs", extra)] };
     expect(caught({ config, repo: repo(own) })).toMatchObject({ code: "UNTRUSTED_LAYOUT", exitCode: 1 });
@@ -71,7 +72,7 @@ describe("trust", () => {
   });
 
   test("accepts plain tabs, and your own layout by name", () => {
-    expect(resolveLayout({ config, repo: repo({ tabs: [tab("plain")] }) }).tabs).toEqual([{ name: "plain", argv: null, focus: false }]);
+    expect(resolveLayout({ config, repo: repo({ tabs: [tab("plain")] }) }).tabs).toEqual([{ name: "plain", argv: null, role: null, focus: false }]);
     expect(resolveLayout({ config, repo: repo("flag") }).tabs[0]?.argv).toEqual(["vi"]);
   });
 });
@@ -83,6 +84,11 @@ describe("tabs", () => {
     expect(argvs({ layout: "agent" })).toEqual([["codex", "--in=codex"], ["zsh", "-c", "codex | tee log"]]);
     expect(argvs({ layout: "agent", agent: "./my-agent" })[0]).toEqual(["./my-agent", "--in=./my-agent"]);
     expect(argvs({ layout: "bare-agent" })).toEqual([["claude"]]);
+  });
+
+  test("keeps a role, without anything to run", () => {
+    const own = { tabs: [tab("ai", { role: "agent", focus: true })] };
+    expect(resolveLayout({ config, repo: repo(own, true) }).tabs).toEqual([{ name: "ai", argv: null, role: "agent", focus: true }]);
   });
 
   test("a missing agent is an error only where it is used", () => {

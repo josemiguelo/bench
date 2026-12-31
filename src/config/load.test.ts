@@ -171,6 +171,14 @@ hooks.post_add = [{ argv = ["true"] }]
     [`${LAYOUT}bogus = 1`, "layouts.dev.bogus: isn't a field"],
     ['[layouts.dev]\ntabs = [{ name = "a", cmd = "x" }]', "layouts.dev.tabs[0].cmd: isn't a field"],
     ['[layouts.dev]\ntabs = [{ name = "a", shell = "x", command = ["x"] }]', "layouts.dev.tabs[0]: sets both command and shell"],
+    ['[layouts.dev]\ntabs = [{ name = "a", role = "agent", command = ["x"] }]', "layouts.dev.tabs[0]: sets both command and role; keep one"],
+    ['[layouts.dev]\ntabs = [{ name = "a", role = "agent", shell = "x" }]', "layouts.dev.tabs[0]: sets both shell and role; keep one"],
+    ['[layouts.dev]\ntabs = [{ name = "a", role = "agent", shell = "x", command = ["x"] }]', "layouts.dev.tabs[0]: sets command, shell, and role; keep one"],
+    ['[layouts.dev]\ntabs = [{ name = "a", role = "editor" }]', "layouts.dev.tabs[0].role: must be 'agent'"],
+    ['[layouts.dev]\ntabs = [{ name = "a", role = "Agent" }]', "layouts.dev.tabs[0].role: must be 'agent'"],
+    ['[layouts.dev]\ntabs = [{ name = "a", role = "" }]', "layouts.dev.tabs[0].role: must be a non-empty string"],
+    ['[layouts.dev]\ntabs = [{ name = "a", role = 1 }]', "layouts.dev.tabs[0].role: must be a non-empty string"],
+    ['[layouts.dev]\ntabs = [{ name = "a", role = "agent" }, { name = "b", role = "agent" }]', "layouts.dev.tabs[1].role: is already 'agent' for layouts.dev.tabs[0]"],
     [
       '[layouts.dev]\ntabs = [{ name = "a", focus = true }, { name = "b", focus = true }]',
       "layouts.dev.tabs[1].focus: is already true for layouts.dev.tabs[0]",
@@ -233,6 +241,11 @@ describe("config.local.toml", () => {
       trusted_roots: ["/x", "/y", "/z"],
       origins: { worktree_dir: config.main, default_agent: config.local, review_command: config.local },
     });
+  });
+
+  test("keeps a tab's role, whatever the tab is called", () => {
+    const { layouts } = load('[layouts.dev]\ntabs = [{ name = "x", role = "agent" }, { name = "agent" }]');
+    expect(layouts[0]?.tabs).toEqual([{ name: "x", role: "agent", focus: false }, { name: "agent", focus: false }]);
   });
 
   test("adds homes and layouts, and replaces ones with the same name", () => {

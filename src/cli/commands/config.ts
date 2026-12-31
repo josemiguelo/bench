@@ -304,5 +304,6 @@ function formatTab(style: Style, tab: TabConfig): string {
   const parts = [style.bold(tab.name)];
   if (tab.command !== undefined) parts.push(`command ${formatArgv(style, tab.command)}`);
   if (tab.shell !== undefined) parts.push(`shell ${JSON.stringify(tab.shell)}`);
+  if (tab.role !== undefined) parts.push(`role ${tab.role}`);
   return `${parts.join(": ")}${tab.focus ? ` ${style.badge("(focus)")}` : ""}`;
 }

@@ -66,9 +66,11 @@ The first match wins:
 
 **Agents.** `<agent>` in a tab's `command` or `shell` stands for the agent: `--agent`, then the layout's `default_agent`, then the global one. If a tab uses it and none is set, bench stops. `--agent` takes one program, without arguments.
 
-**Commands.** `command` runs without a shell. `shell` runs with `zsh -c`, so it needs zsh. A tab with neither is a plain shell.
+**Commands.** `command` runs without a shell. `shell` runs with `zsh -c`, so it needs zsh. A tab with neither, and without a `role`, is a plain shell.
 
-**Trust.** A layout written in a repo's `.bench.toml` can run commands only if the repo is in your [`trusted_roots`](config.md#trust). Otherwise bench stops with `UNTRUSTED_LAYOUT`. Layouts in your global config always work, also when a repo picks one by name.
+**Roles.** `role = "agent"` marks the tab for the agent. bench can't launch it yet, and never opens a plain shell instead: `open` stops with `NOT_IMPLEMENTED` before it asks the multiplexer anything. `--plan` still shows the layout, with that error as a blocker.
+
+**Trust.** A layout written in a repo's `.bench.toml` can run commands or have a tab with a `role` only if the repo is in your [`trusted_roots`](config.md#trust). Otherwise bench stops with `UNTRUSTED_LAYOUT`. Layouts in your global config always work, also when a repo picks one by name.
 
 ## Open a tab
 

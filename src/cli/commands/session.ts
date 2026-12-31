@@ -16,6 +16,7 @@ import {
   attempt,
   chooseMux,
   LAYOUT_FLAGS,
+  layoutBlocker,
   MUX_FLAGS,
   openView,
   planView,
@@ -54,7 +55,7 @@ export const sessionOpen = defineCommand({
       flags.cwd === undefined ? await worktreeView(input, args.name) : await cwdView(input, flags.cwd);
     if (flags.plan) {
       const plan = await planView(mux, view);
-      const blockers = plan.error === undefined ? [] : [plan.error];
+      const blockers = [layoutBlocker(view.layout), plan.error].filter((blocker) => blocker !== undefined);
       return {
         data: { ...details, plan: true, view: plan.data, ...describeBlockers(blockers) },
         human: formatBlock(style, `${style.section("Plan:")} open space '${style.accent(view.name)}'`, [

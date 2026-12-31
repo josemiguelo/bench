@@ -27,9 +27,9 @@ const space = (id: string, name: string | null, at: string | undefined = cwd, ex
 
 describe("openSpace", () => {
   const tabs = [
-    { name: "agent", argv: ["claude", "a b"], focus: false },
-    { name: "edit", argv: null, focus: true },
-    { name: "log", argv: ["zsh", "-c", "tail *"], focus: false },
+    { name: "agent", argv: ["claude", "a b"], role: null, focus: false },
+    { name: "edit", argv: null, role: null, focus: true },
+    { name: "log", argv: ["zsh", "-c", "tail *"], role: null, focus: false },
   ];
   const open = (extra: Partial<SpaceRequest> = {}) => openSpace(mux, { name: "app fix", cwd, tabs, select: true, ...extra });
 

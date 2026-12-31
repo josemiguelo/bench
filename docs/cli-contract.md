@@ -116,7 +116,7 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 `mux` is the name of the multiplexer. It is in every `view` and `tab` object, or next to `action` or `closed`.
 
 - **An opened space** has `mux`, `action` (`created` or `reused`), `id`, `name`, `cwd`, `selected`, `tabs[]` (`id`, `name`), and `layout` (`name`, `source`, `agent`, each can be null). A reused space can have other tabs than the layout.
-- **A planned space** has `mux`, `action` (`create`, `reuse`, or `unknown`), `id` or null, `name`, `cwd`, `select`, `layout`, `tabs[]` (`name`, `argv` or null, `focus`), and `error` when the action is `unknown`.
+- **A planned space** has `mux`, `action` (`create`, `reuse`, or `unknown`), `id` or null, `name`, `cwd`, `select`, `layout`, `tabs[]` (`name`, `argv`, `role`: `agent` or null, `focus`), and `error` when the action is `unknown`. A tab's `argv` is null for a plain shell, and when it has a `role`.
 
 ### Plans
 
@@ -202,8 +202,8 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `VIEW_NOT_FOUND` | 1 | The multiplexer has no such space or tab |
 | `VIEW_EXISTS` | 1 | The space already has a tab with this name |
 | `VIEW_CONFLICT` | 1 | More than one space or tab has this name, or the space is on another directory |
-| `UNTRUSTED_LAYOUT` | 1 | The layout in the repo's `.bench.toml` runs commands, and the repo isn't in `trusted_roots` |
-| `NOT_IMPLEMENTED` | 1 | The command is planned but not available yet |
+| `UNTRUSTED_LAYOUT` | 1 | The layout in the repo's `.bench.toml` runs commands or has a tab with a `role`, and the repo isn't in `trusted_roots` |
+| `NOT_IMPLEMENTED` | 1 | The command, or launching a tab with `role = "agent"`, is planned but not available yet |
 | `INTERNAL_ERROR` | 1 | bench hit a bug |
 
 ## Global flags
