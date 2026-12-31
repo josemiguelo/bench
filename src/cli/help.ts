@@ -58,23 +58,8 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     commands: {
       open: "Open a worktree or directory as a space",
       close: "Close a space, and keep its worktree",
-      list: "List sessions",
-      inspect: "Show a session's details",
       "open-tab": "Open a tab in a space",
       "close-tab": "Close a tab",
-      "add-repo": "Add a repository to a session",
-      handoff: "Hand a session off",
-      repair: "Fix a session that is out of sync",
-      finish: "Finish a session",
-      drop: "Discard a session",
-    },
-  },
-  {
-    name: "agent",
-    summary: "Manage coding agents",
-    commands: {
-      swap: "Switch to a different agent",
-      permissions: "Manage what an agent may do",
     },
   },
 ];

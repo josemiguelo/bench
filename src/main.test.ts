@@ -31,15 +31,8 @@ git(app.path, "worktree", "lock", "--reason", "keep", app.worktree("other"));
 const HQ_FILE = join(hq.worktree("main"), ".bench.toml");
 writeFiles(hq.worktree("main"), {
   ".bench.toml": `
-[home]
-env_var = "HQ_HOME"
-allowed_agents = ["alpha", "beta"]
-default_agent = "beta"
-self_review_prefix = "HQ"
-
 [home.members.app]
 path = "${app.path}"
-review_prefix = "APP"
 protected_refs = ["release"]
 `,
 });
@@ -68,8 +61,6 @@ default_agent = "alpha"
 
 [home_extensions.hq.members.extra]
 path = "/srv/extra"
-review_prefix = "X"
-target_branch = "main"
 `,
 });
 const INVALID = writeConfig("invalid", {
@@ -100,7 +91,6 @@ async function runIn(cwd: string, env: Env, ...argv: string[]) {
 const ALL_COMMANDS = COMMAND_GROUPS.flatMap((group) =>
   Object.keys(group.commands).map((command) => [group.name, command] as const),
 );
-const UNAVAILABLE = ALL_COMMANDS.filter(([group, command]) => !COMMANDS.has(`${group} ${command}`));
 
 describe("help and version", () => {
   test.each([[[]], [["--help"]], [["-h"]]])("shows root help for %j", async (argv: string[]) => {
@@ -115,8 +105,7 @@ describe("help and version", () => {
     expect(COMMAND_GROUPS.map((group) => [group.name, Object.keys(group.commands)])).toEqual([
       ["config", ["show", "validate"]],
       ["wt", ["list", "show", "add", "merge", "remove"]],
-      ["session", ["open", "close", "list", "inspect", "open-tab", "close-tab", "add-repo", "handoff", "repair", "finish", "drop"]],
-      ["agent", ["swap", "permissions"]],
+      ["session", ["open", "close", "open-tab", "close-tab"]],
     ]);
   });
 
@@ -132,15 +121,8 @@ describe("help and version", () => {
     },
   );
 
-  test("shows the group's help for a command", async () => {
-    const { exitCode, stdout } = await run("session", "list", "--help");
-    expect(exitCode).toBe(0);
-    expect(stdout).toContain("Usage: bench session <command>");
-  });
-
-  test("only implements commands in the map", () => {
-    const paths = ALL_COMMANDS.map((path) => path.join(" "));
-    for (const path of COMMANDS.keys()) expect(paths).toContain(path);
+  test("implements exactly the commands in the map", () => {
+    expect([...COMMANDS.keys()].sort()).toEqual(ALL_COMMANDS.map((path) => path.join(" ")).sort());
   });
 
   test.each([["show"], ["validate"]])("shows the flags of 'config %s'", async (command) => {
@@ -186,10 +168,10 @@ describe("--json", () => {
     [["--bogus", "--json"], "bench", "UNKNOWN_FLAG", 2],
     [["--json", "nope"], "bench", "UNKNOWN_COMMAND", 2],
     [["wt", "nope", "--json"], "wt", "UNKNOWN_COMMAND", 2],
-    [["session", "list", "--bogus", "--json"], "session list", "UNKNOWN_FLAG", 2],
+    [["session", "close", "--bogus", "--json"], "session close", "UNKNOWN_FLAG", 2],
     [["wt", "--json"], "wt", "USAGE_ERROR", 2],
     [["--help=yes", "--json"], "bench", "UNEXPECTED_FLAG_VALUE", 2],
-    [["session", "add-repo", "--json"], "session add-repo", "NOT_IMPLEMENTED", 1],
+    [["session", "add-repo", "--json"], "session", "UNKNOWN_COMMAND", 2],
   ])("reports %j on stdout and keeps the exit code", async (argv, command, code, expectedExit) => {
     const { exitCode, stdout, stderr } = await run(...argv);
     expect(exitCode).toBe(expectedExit);
@@ -198,15 +180,15 @@ describe("--json", () => {
   });
 
   test("leaves out hint when there is none", async () => {
-    const { stdout } = await run("session", "list", "--json");
+    const { stdout } = await run("wt", "remove", "x", "--force-branch", "--json");
     expect(Object.keys(JSON.parse(stdout).error)).toEqual(["code", "message"]);
   });
 
   test("ignores --json after '--'", async () => {
-    const { exitCode, stdout, stderr } = await run("session", "list", "--", "--json");
-    expect(exitCode).toBe(1);
+    const { exitCode, stdout, stderr } = await run("wt", "list", "--", "--json");
+    expect(exitCode).toBe(2);
     expect(stdout).toBe("");
-    expect(stderr).toContain("isn't available yet");
+    expect(stderr).toStartWith("error: ");
   });
 });
 
@@ -228,11 +210,18 @@ describe("errors", () => {
     expect(stderr).toContain(message);
   });
 
-  test.each(UNAVAILABLE)("exits 1 for unavailable '%s %s'", async (group, command) => {
-    const { exitCode, stdout, stderr } = await run(group, command);
-    expect(exitCode).toBe(1);
-    expect(stdout).toBe("");
-    expect(stderr).toBe(`error: 'bench ${group} ${command}' isn't available yet.\n`);
+  test.each([
+    ...["list", "inspect", "add-repo", "handoff", "repair", "finish", "drop"].map((command) => ["session", command]),
+    ["agent"],
+    ["agent", "swap"],
+    ["agent", "permissions"],
+  ])("doesn't know '%s %s', also not its help", async (...argv) => {
+    const known = argv[0] === "agent" ? "agent" : argv.join(" ");
+    for (const extra of [[], ["--help"]]) {
+      const { exitCode, stdout, stderr } = await run(...argv.filter(Boolean), ...extra);
+      expect({ exitCode, stdout }).toEqual({ exitCode: 2, stdout: "" });
+      expect(stderr).toStartWith(`error: Unknown command '${known}'.\n`);
+    }
   });
 
   test("wraps unexpected errors as INTERNAL_ERROR", () => {
@@ -255,27 +244,22 @@ describe("config", () => {
   files:
     ${VALID}/config.toml
     ${VALID}/config.local.toml
-  worktree_dir:   all_worktrees
+  worktree_dir:   none
   default_layout: dev (from ${VALID}/config.toml)
   mux:            none
   default_agent:  alpha (from ${VALID}/config.local.toml)
-  review_command: none
   trusted_roots:
     ${hq.path}
 
 Homes:
   hq
-    bare_path:          ${hq.path}
-    trusted:            yes
-    env_var:            HQ_HOME
-    allowed_agents:     alpha, beta
-    default_agent:      beta
-    self_review_prefix: HQ
+    bare_path:  ${hq.path}
+    trusted:    yes
     members:
-      ${app.path}: app, review_prefix APP, protected_refs release (from ${HQ_FILE})
-      /srv/extra: extra, review_prefix X, target_branch main (from ${VALID}/config.local.toml)
-    bench_file:         ${HQ_FILE}
-    source:             ${VALID}/config.toml
+      ${app.path}: app, protected_refs release (from ${HQ_FILE})
+      /srv/extra: extra (from ${VALID}/config.local.toml)
+    bench_file: ${HQ_FILE}
+    source:     ${VALID}/config.toml
 
 Layouts:
   dev
@@ -302,7 +286,7 @@ Repos:
         config_dir: VALID,
         exists: true,
         files: [`${VALID}/config.toml`, `${VALID}/config.local.toml`],
-        homes: [{ id: "hq", trusted: true, env_var: "HQ_HOME", members: [{ id: "app" }, { id: "extra" }] }],
+        homes: [{ id: "hq", trusted: true, members: [{ id: "app" }, { id: "extra" }] }],
         layouts: [{ name: "dev" }],
         repos: [{ name: "fork", path: "/srv/fork", default_branch: "custom" }],
         repo: null,
@@ -312,8 +296,8 @@ Repos:
 
   test("show adds the current repo, with or without a .bench.toml, or the --repo target", async () => {
     const inHq = await runIn(hq.worktree("main"), ENV, "config", "show", "--config-dir", VALID);
-    expect(inHq.stdout).toContain(`Repo: hq\n  path:                    ${hq.path}\n  bench_file:              ${HQ_FILE}\n  trusted:                 yes\n`);
-    expect(inHq.stdout).toContain("  default_branch:          main (from HEAD)\n");
+    expect(inHq.stdout).toContain(`Repo: hq\n  path:           ${hq.path}\n  bench_file:     ${HQ_FILE}\n  trusted:        yes\n`);
+    expect(inHq.stdout).toContain("  default_branch: main (from HEAD)\n");
 
     const inApp = await runIn(app.path, ENV, "config", "show", "--config-dir", VALID, "--json");
     const target = await run("config", "show", "--config-dir", VALID, "--repo", "app", "--json");
@@ -324,7 +308,7 @@ Repos:
       bench_file: null,
       protected_refs: ["main", "release"],
       layout: "dev",
-      memberships: [{ home: "hq", review_prefix: "APP" }],
+      memberships: [{ home: "hq", id: "app", protected_refs: ["release"] }],
     });
   });
 
@@ -413,7 +397,7 @@ Repos:
     [["config", "show", "--", "extra"], "USAGE_ERROR"],
     [["config", "show", "--config-dir"], "MISSING_FLAG_VALUE"],
     [["--config-dir", "x", "config", "show"], "UNKNOWN_FLAG"],
-    [["session", "list", "--config-dir", "x"], "UNKNOWN_FLAG"],
+    [["session", "close-tab", "--repo", "x"], "UNKNOWN_FLAG"],
   ])("exits 2 for %j", async (argv, code) => {
     const { exitCode, stdout } = await run("--json", ...argv);
     expect(exitCode).toBe(2);
@@ -566,11 +550,11 @@ describe("wt", () => {
   test("an override is a warning in every command that applies it", async () => {
     const repo = new RepoFixture(join(scratch, "overridden"));
     const bench = join(repo.worktree("main"), ".bench.toml");
-    writeFiles(repo.worktree("main"), { ".bench.toml": 'review_command = ["theirs"]' });
+    writeFiles(repo.worktree("main"), { ".bench.toml": 'worktree_dir = "theirs"' });
     const config = writeConfig("override-config", {
-      "config.toml": '[repos.mine]\npath = "~/overridden"\nreview_command = ["mine"]\n',
+      "config.toml": '[repos.mine]\npath = "~/overridden"\nworktree_dir = "mine"\n',
     });
-    const warning = `review_command in ${bench} overrides [repos.mine] in ${config}/config.toml`;
+    const warning = `worktree_dir in ${bench} overrides [repos.mine] in ${config}/config.toml`;
     for (const argv of [["wt", "list"], ["wt", "list", "--all"], ["wt", "show", "main"], ["config", "show"], ["config", "validate"]]) {
       const human = await runIn(repo.path, ENV, ...argv, "--config-dir", config);
       expect(human).toMatchObject({ exitCode: 0, stderr: `warning: ${warning}\n` });
@@ -601,7 +585,7 @@ describe("wt", () => {
   test("a home with an unknown layout warns once from inside it", async () => {
     const home = new RepoFixture(join(scratch, "layout-home"));
     writeFiles(home.worktree("main"), {
-      ".bench.toml": 'layout = "nope"\n[home]\nenv_var = "H"\nallowed_agents = ["a"]\ndefault_agent = "a"\n',
+      ".bench.toml": 'layout = "nope"\n[home]\n',
     });
     const config = writeConfig("layout-home-config", { "config.toml": '[homes]\nlh = "~/layout-home"\n' });
     const { stderr } = await runIn(home.path, ENV, "wt", "list", "--config-dir", config);
@@ -711,20 +695,22 @@ describe("wt", () => {
 });
 
 describe("wt add", () => {
+  const TREES = 'worktree_dir = "all_worktrees"\n';
+  const ADD_ENV = { ...ENV, BENCH_CONFIG_DIR: writeConfig("add-trees", { "config.toml": TREES }) };
   let count = 0;
   const newRepo = () => new RepoFixture(join(scratch, `add-${++count}`));
   /** Runs `wt add` in a repo and parses the JSON. */
   const add = async (repo: RepoFixture, ...argv: string[]) => {
-    const { exitCode, stdout, stderr } = await runIn(repo.path, ENV, "wt", "add", ...argv, "--json");
+    const { exitCode, stdout, stderr } = await runIn(repo.path, ADD_ENV, "wt", "add", ...argv, "--json");
     expect(stderr).toBe("");
     return { exitCode, ...JSON.parse(stdout) };
   };
   const hookConfig = (repo: RepoFixture, hooks: string) =>
-    writeConfig(`${repo.path.split("/").pop()}-config`, { "config.toml": `[repos.app]\npath = "${repo.path}"\n${hooks}` });
+    writeConfig(`${repo.path.split("/").pop()}-config`, { "config.toml": `${TREES}[repos.app]\npath = "${repo.path}"\n${hooks}` });
 
-  test("creates a branch and worktree from the default branch, without any config", async () => {
+  test("creates a branch and worktree from the default branch, with only worktree_dir set", async () => {
     const repo = newRepo();
-    const { exitCode, stdout } = await runIn(repo.worktree("main"), ENV, "wt", "add", "feature");
+    const { exitCode, stdout } = await runIn(repo.worktree("main"), ADD_ENV, "wt", "add", "feature");
     expect(exitCode).toBe(0);
     expect(stdout).toBe(
       `✔ Created worktree 'feature' in ${repo.path.split("/").pop()}\n  path:   ${repo.worktree("feature")}\n  branch: feature (new, from main)\n`,
@@ -750,7 +736,7 @@ describe("wt add", () => {
   test("--plan changes nothing, not even the state directory", async () => {
     const repo = newRepo();
     const config = hookConfig(repo, 'hooks.post_add = [{ name = "setup", argv = ["touch", "{{worktree}}/x", "{{main}}"] }]');
-    const env = { ...ENV, BENCH_STATE_DIR: join(scratch, "never") };
+    const env = { ...ADD_ENV, BENCH_STATE_DIR: join(scratch, "never") };
     const before = snapshot(repo.path);
     const human = await runIn(repo.path, env, "wt", "add", "new", "--plan", "--config-dir", config);
     const path = repo.worktree("new");
@@ -806,7 +792,7 @@ describe("wt add", () => {
       },
       error: { code: "HOOK_FAILED", message: "The post_add hook 'setup' failed: it exited with code 4." },
     });
-    const human = await runIn(repo.path, ENV, "wt", "add", "two", "--config-dir", config);
+    const human = await runIn(repo.path, ADD_ENV, "wt", "add", "two", "--config-dir", config);
     expect(human.stdout).toContain("    ✖ setup: failed, it exited with code 4\n      | out\n      | err\n");
     expect(human.stderr).toStartWith("error: The post_add hook 'setup' failed");
   });
@@ -833,16 +819,39 @@ describe("wt add", () => {
     expect(plan.data).toMatchObject({ can_proceed: false, hooks: [{ trusted: false }], blockers: [{ code: "UNTRUSTED_HOOK" }] });
     expect(snapshot(repo.path)).toEqual(before);
 
-    const trusting = writeConfig("trusting", { "config.toml": 'trusted_roots = ["~"]' });
+    const trusting = writeConfig("trusting", { "config.toml": `${TREES}trusted_roots = ["~"]` });
     expect((await add(repo, "one", "--config-dir", trusting)).ok).toBe(true);
     expect(existsSync(join(repo.worktree("one"), "ran"))).toBe(true);
     expect((await add(repo, "two", "--skip-hooks")).ok).toBe(true);
   });
 
+  test("needs worktree_dir, live and with --plan", async () => {
+    const repo = newRepo();
+    const before = snapshot(repo.path);
+    for (const extra of [[], ["--plan"]]) {
+      const { exitCode, stdout } = await runIn(repo.path, ENV, "wt", "add", "one", ...extra, "--json");
+      expect(exitCode).toBe(1);
+      expect(JSON.parse(stdout).error).toEqual({
+        code: "CONFIG_ERROR",
+        message: "bench doesn't know where to put worktrees for this repo: worktree_dir isn't set.",
+        hint: "Set worktree_dir in your global config (for example, worktree_dir = \"worktrees\") or in the repo's .bench.toml.",
+      });
+    }
+    expect(snapshot(repo.path)).toEqual(before);
+    writeFiles(repo.worktree("main"), { ".bench.toml": 'worktree_dir = "own"' });
+    expect(await runIn(repo.path, ENV, "wt", "add", "one")).toMatchObject({ exitCode: 0 });
+    expect(existsSync(join(repo.path, "own/one"))).toBe(true);
+  });
+
+  test("goes on with a warning when a home is broken", async () => {
+    const config = writeConfig("add-broken-home", { "config.toml": `${TREES}[homes]\ngone = "/nope/hq"\n` });
+    expect(await add(newRepo(), "one", "--config-dir", config)).toMatchObject({ ok: true, warnings: [expect.stringContaining("homes.gone")] });
+  });
+
   test("refuses a normal clone and a busy repo", async () => {
     const clone = join(scratch, "add-clone");
     git(scratch, "init", "--quiet", clone);
-    const refused = await runIn(clone, ENV, "wt", "add", "x");
+    const refused = await runIn(clone, ADD_ENV, "wt", "add", "x");
     expect(refused).toMatchObject({ exitCode: 1, stdout: "" });
     expect(refused.stderr).toContain("isn't a bare repo");
 
@@ -872,6 +881,97 @@ describe("wt add", () => {
     const before = snapshot(repo.path);
     expect(await add(repo, ...argv)).toMatchObject({ exitCode: expectedExit, error: { code } });
     expect(snapshot(repo.path)).toEqual(before);
+  });
+});
+
+describe("guards that need the config", () => {
+  let count = 0;
+  const newRepo = () => {
+    const repo = new RepoFixture(join(scratch, `guarded-${++count}`));
+    repo.add("feature", "main");
+    return repo;
+  };
+  const CHANGES = ["remove", "merge"].flatMap((command) => [[command], [command, "--plan"]]);
+  const call = async (repo: RepoFixture, config: string, ...argv: string[]) => {
+    const { exitCode, stdout } = await runIn(repo.path, ENV, ...argv, "--config-dir", config, "--json");
+    return { exitCode, ...JSON.parse(stdout) };
+  };
+
+  test("everything but wt add works without worktree_dir", async () => {
+    const repo = newRepo();
+    const shown = await runIn(repo.path, ENV, "config", "show");
+    expect(shown.stdout).toContain("\n  worktree_dir:   none\n");
+    for (const argv of [["config", "show"], ["config", "validate"], ["wt", "list"], ["wt", "show", "feature"], ["wt", "merge", "feature"], ["wt", "remove", "feature"]]) {
+      expect(await runIn(repo.path, ENV, ...argv)).toMatchObject({ exitCode: 0, stderr: "" });
+    }
+    expect(existsSync(repo.worktree("feature"))).toBe(false);
+  });
+
+  test("a broken home stops wt remove and merge, and only warns in commands that read", async () => {
+    const repo = newRepo();
+    const home = new RepoFixture(join(scratch, `guarded-home-${count}`));
+    const file = join(home.worktree("main"), ".bench.toml");
+    const member = `[home.members.app]\npath = "${repo.path}"\nprotected_refs = ["feature"]\n`;
+    const config = writeConfig(`guarded-${count}-config`, { "config.toml": `[homes]\nhome = "${home.path}"\n` });
+    writeFiles(home.worktree("main"), { ".bench.toml": `${member}bogus = 1\n` });
+    const before = snapshot(repo.path);
+    const issue = { file, field: "home.members.app.bogus", message: "isn't a field bench knows" };
+    for (const [command, ...extra] of CHANGES) {
+      expect(await call(repo, config, "wt", command!, "feature", command === "remove" ? "--force" : "--ff-only", ...extra)).toMatchObject({
+        exitCode: 1,
+        ok: false,
+        error: { code: "CONFIG_ERROR", details: { issues: [issue] } },
+      });
+    }
+    expect(snapshot(repo.path)).toEqual(before);
+    for (const argv of [["wt", "list"], ["wt", "show", "feature"]]) {
+      expect(await call(repo, config, ...argv)).toMatchObject({ exitCode: 0, warnings: [expect.stringContaining("home.members.app.bogus")] });
+    }
+    // Repaired, the home protects the branch.
+    writeFiles(home.worktree("main"), { ".bench.toml": member });
+    expect(await call(repo, config, "wt", "remove", "feature")).toMatchObject({ exitCode: 1, error: { code: "PROTECTED_REF" } });
+  });
+
+  test("a path to a linked worktree fails config commands, and stops changes when a home has it", async () => {
+    const repo = newRepo();
+    const linked = repo.worktree("main");
+    const problem = `points to a linked worktree, not the repo root ${repo.path}`;
+    const named = writeConfig(`linked-repo-${count}`, { "config.toml": `[repos.app]\npath = "${linked}"\n` });
+    const home = writeConfig(`linked-home-${count}`, { "config.toml": `[homes]\nhq = "${linked}"\n` });
+    const extended = writeConfig(`linked-member-${count}`, { "config.toml": `[homes]\nhq = "~/hq"\n[home_extensions.hq.members.x]\npath = "${linked}"\n` });
+    for (const [config, field] of [[named, "repos.app.path"], [home, "homes.hq"], [extended, "home_extensions.hq.members.x.path"]] as const) {
+      for (const command of ["show", "validate"]) {
+        expect(await call(repo, config, "config", command)).toMatchObject({
+          exitCode: 1,
+          error: { code: "CONFIG_ERROR", details: { issues: [{ file: `${config}/config.toml`, field, message: expect.stringContaining(problem) }] } },
+        });
+      }
+    }
+    for (const config of [home, extended]) {
+      for (const [command, ...extra] of CHANGES) {
+        expect(await call(repo, config, "wt", command!, "feature", ...extra)).toMatchObject({ exitCode: 1, error: { code: "CONFIG_ERROR" } });
+      }
+      expect(await call(repo, config, "wt", "list")).toMatchObject({ exitCode: 0, warnings: [expect.stringContaining(problem)] });
+    }
+    // Its protected refs would silently not count, so no command goes on, inside the repo or in its root.
+    const outside = join(scratch, `linked-outside-${count}`);
+    git(repo.path, "worktree", "add", "--quiet", "-b", "outside", outside, "main");
+    for (const path of [linked, outside]) {
+      const guarded = writeConfig(`linked-guard-${count}-${path === linked}`, {
+        "config.toml": `worktree_dir = "all_worktrees"\n[repos.app]\npath = "${path}"\nprotected_refs = ["feature"]\n`,
+      });
+      const issues = [{ file: `${guarded}/config.toml`, field: "repos.app.path", message: problem }];
+      const before = snapshot(repo.path);
+      for (const cwd of [repo.path, repo.worktree("feature")]) {
+        for (const argv of [["wt", "remove", "feature", "--plan"], ["wt", "remove", "feature"], ["wt", "merge", "feature", "--plan"], ["wt", "merge", "feature"], ["wt", "add", "x", "--plan"], ["wt", "list"], ["wt", "show", "feature"], ["config", "validate"], ["session", "open", "feature", "--plan", "--mux", "herdr"]]) {
+          const { exitCode, stdout } = await runIn(cwd, ENV, ...argv, "--config-dir", guarded, "--json");
+          expect({ exitCode, error: JSON.parse(stdout).error }).toMatchObject({ exitCode: 1, error: { code: "CONFIG_ERROR", details: { issues } } });
+        }
+      }
+      expect(snapshot(repo.path)).toEqual(before);
+    }
+    expect(await call(repo, named, "wt", "list", "--repo", "app")).toMatchObject({ exitCode: 1, error: { code: "CONFIG_ERROR", message: `'app' ${problem}.` } });
+    expect(existsSync(repo.worktree("feature"))).toBe(true);
   });
 });
 
@@ -1347,7 +1447,8 @@ describe("sessions", () => {
     const repo = new RepoFixture(join(scratch, name));
     repo.add("feature", "main");
     const config = writeConfig(`${name}-config`, {
-      "config.toml": `default_layout = "dev"
+      "config.toml": `worktree_dir = "all_worktrees"
+default_layout = "dev"
 default_agent = "claude"
 [layouts.dev]
 tabs = [{ name = "agent", command = ["claude"] }, { name = "logs", command = ["sh", "-c", "tail *.log"], focus = true }]
@@ -1774,7 +1875,7 @@ describe("smoke", () => {
   test.each([
     [["--version", "--json"], 0, { ok: true, data: { version: pkg.version } }],
     [["--bogus", "--json"], 2, { ok: false, error: { code: "UNKNOWN_FLAG" } }],
-    [["session", "list", "--json"], 1, { ok: false, error: { code: "NOT_IMPLEMENTED" } }],
+    [["session", "list", "--json"], 2, { ok: false, error: { code: "UNKNOWN_COMMAND" } }],
     [["config", "show", "--config-dir", VALID, "--json"], 0, { ok: true, data: { homes: [{ id: "hq" }] } }],
     [["config", "validate", "--config-dir", VALID, "--json"], 0, { ok: true, data: { valid: true } }],
     [["config", "validate", "--config-dir", INVALID, "--json"], 1, { ok: false, error: { code: "CONFIG_ERROR" } }],

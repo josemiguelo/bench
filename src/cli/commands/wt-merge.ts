@@ -32,7 +32,7 @@ export const wtMerge = defineCommand({
   args: [{ name: "name", required: false }],
   async run(input): Promise<CommandResult> {
     const { flags, args, env, style } = input;
-    const target = await openTarget(input);
+    const target = await openTarget(input, { requireHomes: true });
     const { workspace, location, repo } = target;
     const { git } = workspace;
 

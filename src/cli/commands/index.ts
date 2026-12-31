@@ -6,7 +6,7 @@ import { wtAdd } from "./wt-add.ts";
 import { wtMerge } from "./wt-merge.ts";
 import { wtRemove } from "./wt-remove.ts";
 
-/** Implemented commands, keyed by path. Paths in COMMAND_GROUPS without an entry are NOT_IMPLEMENTED. */
+/** Every command in COMMAND_GROUPS, keyed by path. */
 export const COMMANDS: ReadonlyMap<string, Command> = new Map<string, Command>([
   ["config show", configShow],
   ["config validate", configValidate],

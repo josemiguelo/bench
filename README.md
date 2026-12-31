@@ -2,7 +2,7 @@
 
 bench is a CLI for your git worktrees, terminal sessions, and coding agents. It ships as one binary with no runtime dependencies and runs on Linux and macOS.
 
-**Status:** early. `bench config`, `bench wt`, and four `bench session` commands work: `open`, `close`, `open-tab`, and `close-tab`. The other commands below are mapped out but not available yet: running one exits 1 with `NOT_IMPLEMENTED`.
+**Status:** early. all commands below work. Launching coding agents in a tab isn't available yet.
 
 ## Explicit over hidden
 
@@ -19,8 +19,7 @@ bench is a CLI for your git worktrees, terminal sessions, and coding agents. It 
 | --- | --- |
 | `bench config` | `show`, `validate` |
 | `bench wt` | `list`, `show`, `add`, `merge`, `remove` |
-| `bench session` | `open`, `close`, `list`, `inspect`, `open-tab`, `close-tab`, `add-repo`, `handoff`, `repair`, `finish`, `drop` |
-| `bench agent` | `swap`, `permissions` |
+| `bench session` | `open`, `close`, `open-tab`, `close-tab` |
 
 Run `bench --help` or `bench <group> --help` for details.
 
@@ -38,7 +37,7 @@ These commands only read. They never fetch, prune, or change a repo. [docs/workt
 
 ## Add and remove worktrees
 
-In a bare repo:
+In a bare repo. `wt add` needs `worktree_dir` in your [config](#configure), the directory for new worktrees:
 
 ```sh
 bench wt add fix --plan            # see what would happen
@@ -83,6 +82,8 @@ protected_refs = ["release"]
 Your defaults, repo names, and homes that group repos go in `~/.config/bench/config.toml`. Private additions go in `config.local.toml` next to it.
 
 ```toml
+worktree_dir = "worktrees"
+
 [repos.app]
 path = "~/code/app"
 ```

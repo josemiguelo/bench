@@ -74,6 +74,9 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - `bench wt` is pure git. No `src/cli/commands/wt*.ts` file imports from `src/mux/` or a session file. A test checks it.
 - `bench session open`, `close`, `open-tab`, and `close-tab` keep no records and never change a repo. Closing a space can end bench itself.
 - Tests use `MockMux` for the rules, and `FakeHerdr` for the Herdr connector. `GIT_ENV` points at programs that don't exist, so no test reaches a real window.
+- `.bench.toml` of a bare repo comes from the worktree git has registered for the default branch, never from a guessed path.
+- Config names repos by their root. A path to a linked worktree is an error.
+- `wt merge` and `wt remove` stop when any home has a problem, because it could protect the branch. Commands that only read, and `wt add`, warn.
 - Guards fail closed. Never skip a hook silently, and never run one from an untrusted `.bench.toml`.
 - `src/mux/` never imports from `src/cli/`. Everything a multiplexer needs, such as its programs, variables, and hints, stays in its file in `src/mux/connectors/`. Only `src/mux/registry.ts` imports those files. A test checks both.
 - bench calls the directory of a space or tab `cwd`, as in `--cwd`. A connector translates to and from its multiplexer's own word.
@@ -103,7 +106,7 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - Config fields keep their TOML names (`bare_path`) in types and JSON.
 - State that bench can't read is `unknown` with a reason. Never fall back to clean, 0, or an empty list.
 - Git tests use real repos from `RepoFixture`, with the user's git config turned off.
-- `wt` commands work without config. Never make a config file a requirement.
+- Commands work without config. Only `wt add` needs a setting: `worktree_dir` has no default, and bench never guesses it.
 - Never guess a default branch. Report `default_branch_source` with it.
 - No silent overrides: when one file changes a value another file sets for the same repo, warn and name both files. `protected_refs` only ever add up.
 - Text reads well without color. Color only repeats what the words or symbols already say. Pad with `formatBlock` and `formatTable`, never with `padEnd` on styled text.

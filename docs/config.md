@@ -32,7 +32,7 @@ The first match wins:
 ## Rules for every file
 
 - A field bench doesn't know is an error, at every level.
-- Names of homes, repos, members, layouts, and agents start with a letter or digit and use only letters, digits, `.`, `_`, and `-`. Quote names that contain a dot: `[layouts."my.layout"]`.
+- Names of homes, repos, members, layouts, and `default_agent` start with a letter or digit and use only letters, digits, `.`, `_`, and `-`. Quote names that contain a dot: `[layouts."my.layout"]`.
 - Paths are absolute or start with `~/`. `worktree_dir` is the exception: it is relative to the repo, without `..`.
 - Strings can't be empty or blank, except arguments after the first in a command.
 - Commands are lists: the program, then its arguments. bench doesn't pass them through a shell. For pipes, globs, or variables, name one yourself: `["sh", "-c", "tail -f *.log | grep error"]`.
@@ -41,9 +41,9 @@ The first match wins:
 ## Global config
 
 ```toml
+worktree_dir = "worktrees"
 default_layout = "dev"
 default_agent = "claude"
-review_command = ["git", "diff", "origin/HEAD...HEAD"]
 trusted_roots = ["~/code"]
 
 [homes]
@@ -64,11 +64,10 @@ protected_refs = ["main"]
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `worktree_dir` | string | `all_worktrees` | Where a repo keeps its worktrees, relative to the repo |
+| `worktree_dir` | string | none | Where `bench wt add` puts new worktrees, relative to the repo. Only `wt add` needs it |
 | `default_layout` | string | none | Name of a layout in `[layouts]` |
 | `default_agent` | string | none | Agent for the layout tab with `role = "agent"`, unless `--agent` names another |
 | `mux` | string | none | Terminal multiplexer for [sessions](sessions.md#choose-a-multiplexer), such as `herdr`. `--mux` and `BENCH_MUX` win over it |
-| `review_command` | command | none | Command that starts a review |
 | `trusted_roots` | list of paths | `[]` | See [Trust](#trust) |
 | `[homes]` | name = path | none | Your [homes](#homes) |
 | `[home_extensions.<home>.members.<name>]` | table | none | Extra [members](#homes) for a home |
@@ -81,18 +80,22 @@ protected_refs = ["main"]
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `path` | path | required | Path of the repo |
+| `path` | path | required | Path of the repo's root. See [Paths of repos](#paths-of-repos) |
 | any [repo setting](#repo-settings) | | none | Same as in `.bench.toml` |
 
 - Use the name from anywhere: `bench wt list --repo fork`.
 - bench applies the settings whenever you work on that repo, also when you are inside it or pass its path.
 - Repos you don't name still work from inside them, or with `--repo <path>`.
 
+### Paths of repos
+
+In `[homes]`, `[repos.<name>]`, and members, `path` is the root of a repo: the bare repo, the directory with its `.git` file, or a normal clone. A path to a linked worktree is a `CONFIG_ERROR` that names the root, because settings and protected refs for it wouldn't reach the repo. Every command that works on a repo reports such an entry for it. `bench config show` and `validate` check every path that exists on this machine.
+
 ### How config.local.toml merges
 
 | Setting | Rule |
 | --- | --- |
-| `worktree_dir`, `default_layout`, `default_agent`, `mux`, `review_command` | The local value replaces the main one |
+| `worktree_dir`, `default_layout`, `default_agent`, `mux` | The local value replaces the main one |
 | `trusted_roots` | Both lists count |
 | `[homes]` | Local adds homes. The same name replaces the path |
 | `[layouts]` | Local adds layouts. The same name replaces the whole layout |
@@ -124,11 +127,11 @@ argv = ["bun", "test"]
 ### Which .bench.toml counts
 
 - **In a worktree or a normal clone:** the file in that worktree, committed or not. If it has none, the repo has none.
-- **In a bare repo, or through a home or member name:** the file in `<repo>/<worktree_dir>/<default branch>`. If there is none, the one committed at `HEAD`.
+- **In a bare repo, or through a home or member name:** the file in the worktree that has the default branch checked out, wherever git has it registered. If there is no such worktree, more than one, or no file in it, the one committed at `HEAD`.
 
 `bench wt add`, `merge`, and `remove`, and `bench session open`, always use the second rule in a bare repo, and the main worktree's file in a normal clone. The same hooks, layout, and protected refs then apply wherever you run them.
 
-For the second case, `worktree_dir` and the default branch come from your global config, then from the repo's `HEAD`. bench can't use `.bench.toml` to find `.bench.toml`.
+For the second case, the default branch comes from `[repos.<name>]`, then `origin/HEAD`, then the repo's `HEAD`. bench can't use `.bench.toml` to find `.bench.toml`. It never reads a directory git doesn't list as a worktree.
 
 `bench config show` names a committed file as `<repo>@HEAD:.bench.toml`.
 
@@ -140,10 +143,8 @@ These work in `.bench.toml` and in `[repos.<name>]`:
 | --- | --- | --- | --- |
 | `default_branch` | string | see below | Main branch |
 | `protected_refs` | list of strings | `[]` | Branches to protect. See [Protected refs](#protected-refs) |
-| `worktree_dir` | string | global `worktree_dir` | Where worktrees go, relative to the repo |
+| `worktree_dir` | string | global `worktree_dir` | Where `bench wt add` puts new worktrees, relative to the repo |
 | `layout` | string or [layout](#layouts) | global `default_layout` | Name of a global layout, which must exist, or a layout of its own |
-| `review_command` | command | global `review_command` | Command that starts a review |
-| `depends_on` | list of strings | `[]` | Names of repos this one needs. bench doesn't check them yet |
 | `hooks` | table | none | See [Hooks](#hooks) |
 
 ### Layers
@@ -162,6 +163,8 @@ A field you leave out changes nothing. A `.bench.toml` with only hooks keeps you
 
 `protected_refs` add up instead. bench protects the default branch, plus every ref listed in `[repos.<name>]`, in `.bench.toml`, or by any home the repo is a member of. `config.toml`, `config.local.toml`, and [home extensions](#homes) add up too. Each of these can add protection but never remove it. `bench config show --repo <repo>` says which files protect each ref.
 
+When any home has a problem, `bench wt merge` and `bench wt remove` stop with `CONFIG_ERROR`, also with `--plan`: that home could protect the branch. Other commands only warn.
+
 ### Conflicts
 
 These are errors, because bench can't tell which one you mean:
@@ -169,7 +172,7 @@ These are errors, because bench can't tell which one you mean:
 - Two `[repos]` entries for the same repo.
 - A repo and a home with the same name but different paths.
 - A `layout` name your global config doesn't declare. For a name in a repo's `.bench.toml`, `bench wt list` and `bench wt show` only warn, so you can still look at a repo you cloned.
-- A `.bench.toml` that disagrees with the way bench found it. In a bare repo, bench uses `worktree_dir` and `default_branch` from `[repos.<name>]` to find the file. If the file then sets a different value, make the two match.
+- A `.bench.toml` that disagrees with the way bench found it. In a bare repo, bench uses `default_branch` from `[repos.<name>]` to find the file. If the file then sets a different one, make the two match.
 
 ### Default branch
 
@@ -224,43 +227,26 @@ A layout written in a `.bench.toml` works the same way: if it runs commands, ben
 
 ## Homes
 
-A home is a repo that groups others. It says which agents can work there and which repos are members. A `[home]` table in `.bench.toml` makes a repo a home:
+A home is a repo that groups others. It says which repos are members, and can protect their branches. A `[home]` table in `.bench.toml` makes a repo a home. It can be empty:
 
 ```toml
-[home]
-env_var = "HQ_HOME"
-allowed_agents = ["claude", "codex"]
-default_agent = "claude"
-self_review_prefix = "HQ"
-
 [home.members.app]
 path = "~/code/app"
-review_prefix = "APP"
 
 [home.members.lib]
 path = "~/code/lib"
-review_prefix = "LIB"
-base_branch = "develop"
-target_branch = "main"
+protected_refs = ["release"]
 ```
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `id` | string | directory name | Name of the home. The name in your `[homes]` wins |
-| `env_var` | string | required | Environment variable for the home. Capital letters, digits, and `_`, starting with a letter |
-| `allowed_agents` | list of strings | required | At least one agent name, without repeats |
-| `default_agent` | string | required | One of `allowed_agents` |
-| `self_review_prefix` | string | none | Prefix for reviews of the home itself |
 | `members` | table | none | One table per member |
 
 Each member:
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `path` | path | required | Path of the member's repo |
-| `review_prefix` | string | required | Prefix for the repo's reviews |
-| `base_branch` | string | none | Branch new work starts from |
-| `target_branch` | string | none | Branch work merges into |
+| `path` | path | required | Path of the member's root. See [Paths of repos](#paths-of-repos) |
 | `protected_refs` | list of strings | `[]` | Branches to protect, on top of the repo's own |
 
 List your homes in the global config, so bench can find them and their members by name from anywhere:
@@ -275,7 +261,6 @@ To add private members to a public home, put them in `config.local.toml`:
 ```toml
 [home_extensions.hq.members.side-project]
 path = "~/code/side-project"
-review_prefix = "SIDE"
 ```
 
 An extension replaces a member with the same name, except its `protected_refs`: those add up. If it changes the `path`, they apply to the repo at the new path.

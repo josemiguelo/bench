@@ -1,17 +1,18 @@
 import { listSettings, memberRefs, type ProtectedRefs } from "../../config/layers.ts";
 import { configError, type GlobalConfig, type NamedRepo } from "../../config/load.ts";
+import { fieldPath } from "../../config/reader.ts";
 import {
   HOOK_PHASES,
-  type HomeConfig,
   type HookConfig,
   type Layout,
+  type MemberConfig,
   type TabConfig,
 } from "../../config/schema.ts";
 import { BenchError } from "../../core/errors.ts";
 import type { RepoLocation } from "../../git/repo.ts";
 import { applyLayers, type Membership, type ResolvedRepo } from "../../repos/resolve.ts";
 import { locateTarget } from "../../repos/target.ts";
-import { loadBenchFile, type LoadedHome } from "../../repos/workspace.ts";
+import { checkRepoPath, loadBenchFile, type LoadedHome } from "../../repos/workspace.ts";
 import type { FlagValues } from "../args.ts";
 import { type CommandInput, defineCommand } from "../command.ts";
 import {
@@ -92,7 +93,10 @@ interface ValidConfig {
 async function loadValid(input: Pick<CommandInput, "env" | "cwd"> & { flags: FlagValues<typeof FLAGS> }): Promise<ValidConfig> {
   const workspace = await inspectWorkspace(input);
   const { config, homes } = workspace;
-  const issues = [...workspace.issues, ...homes.flatMap((home) => home.issues)];
+  const linked = await Promise.all(
+    config.repos.map(({ name, path, origins }) => checkRepoPath(workspace.git, path, origins.path, fieldPath("repos", name, "path"))),
+  );
+  const issues = [...workspace.issues, ...homes.flatMap((home) => home.issues), ...linked.flat()];
 
   const location = await locate(workspace, input.flags.repo).catch((error: unknown) => {
     // The target may only be missing because the config that names it is broken.
@@ -119,8 +123,8 @@ async function locate(workspace: OpenedWorkspace, target: string | undefined): P
   }
 }
 
-function describeHome({ settings, issues: _, warnings: __, ...home }: LoadedHome) {
-  return { ...home, ...settings };
+function describeHome({ issues: _, warnings: __, ...home }: LoadedHome) {
+  return home;
 }
 
 function formatConfig(style: Style, config: GlobalConfig, homes: readonly LoadedHome[], repo: ValidConfig["repo"]): string {
@@ -167,7 +171,6 @@ function globalFields(style: Style, config: GlobalConfig): Field[] {
     from("default_layout", config.default_layout),
     from("mux", config.mux),
     from("default_agent", config.default_agent),
-    from("review_command", config.review_command && formatArgv(style, config.review_command)),
     ["trusted_roots", config.trusted_roots],
   ];
 }
@@ -176,10 +179,6 @@ function homeFields(style: Style, home: LoadedHome): Field[] {
   return [
     ["bare_path", home.bare_path],
     ["trusted", formatTrusted(style, home.trusted)],
-    ["env_var", orNone(style, home.settings?.env_var)],
-    ["allowed_agents", home.settings?.allowed_agents.join(", ") ?? style.dim("none")],
-    ["default_agent", orNone(style, home.settings?.default_agent)],
-    ["self_review_prefix", orNone(style, home.settings?.self_review_prefix)],
     ["members", formatMembers(style, home.members)],
     ["bench_file", orNone(style, home.bench_file)],
     ["source", style.dim(home.source)],
@@ -195,10 +194,6 @@ function layoutFields(style: Style, layout: Layout): Field[] {
 /** The path, and only the settings the entry has. */
 function namedRepoFields(style: Style, repo: NamedRepo): Field[] {
   const { path, origins, ...entry } = repo;
-  const format = (value: unknown): string => {
-    if (typeof value === "string") return value;
-    return Array.isArray(value) ? orNone(style, value.join(", ")) : formatLayout(value as Layout);
-  };
   const settings = [...listSettings(entry)].flatMap(([name, value]): Field[] => {
     const phase = HOOK_PHASES.find((candidate) => name === `hooks.${candidate}`);
     if (phase !== undefined) {
@@ -206,8 +201,7 @@ function namedRepoFields(style: Style, repo: NamedRepo): Field[] {
       return [[name, hooks.map((hook) => withOrigin(style, formatHook(style, hook), origins[name]))]];
     }
     if (name === "protected_refs") return repo.protected_refs.length === 0 ? [] : [[name, formatProtectedRefs(style, repo)]];
-    if (name === "review_command") return [[name, withOrigin(style, formatArgv(style, entry.review_command ?? []), origins[name])]];
-    return [[name, withOrigin(style, format(value), origins[name])]];
+    return [[name, withOrigin(style, formatLayout(value as string | Layout), origins[name])]];
   });
   return [["path", withOrigin(style, path, origins.path)], ...settings];
 }
@@ -221,20 +215,15 @@ function repoFields(style: Style, repo: NonNullable<ValidConfig["repo"]>): Field
     ["trusted", formatTrusted(style, repo.trusted)],
     ["default_branch", withOrigin(style, branch, origins.default_branch ?? repo.default_branch_source)],
     ["protected_refs", formatProtectedRefs(style, repo)],
-    ["worktree_dir", withOrigin(style, repo.worktree_dir, origins.worktree_dir)],
+    ["worktree_dir", withOrigin(style, orNone(style, repo.worktree_dir), origins.worktree_dir)],
     ["layout", withOrigin(style, orNone(style, repo.layout && formatLayout(repo.layout)), origins.layout)],
-    [
-      "review_command",
-      withOrigin(style, orNone(style, repo.review_command && formatArgv(style, repo.review_command)), origins.review_command),
-    ],
-    ["depends_on", withOrigin(style, orNone(style, repo.depends_on.join(", ")), origins.depends_on)],
     [
       "hooks",
       HOOK_PHASES.flatMap((phase) =>
         repo.hooks[phase].map((hook) => withOrigin(style, `${phase}: ${formatHook(style, hook)}`, origins[`hooks.${phase}`])),
       ),
     ],
-    ...(repo.home === undefined ? [] : ownHomeFields(style, repo.home)),
+    ...(repo.home === undefined ? [] : [["home members", formatMembers(style, repo.home.members)] satisfies Field]),
     ["member of", repo.memberships.map((member) => `${member.home}: ${formatMember(style, member)}`)],
   ];
 }
@@ -247,17 +236,7 @@ function formatProtectedRefs(style: Style, { protected_refs, protected_ref_origi
   });
 }
 
-function ownHomeFields(style: Style, { env_var, allowed_agents, default_agent, self_review_prefix, members }: HomeConfig): Field[] {
-  return [
-    ["home env_var", env_var],
-    ["home allowed_agents", allowed_agents.join(", ")],
-    ["home default_agent", default_agent],
-    ["home self_review_prefix", orNone(style, self_review_prefix)],
-    ["home members", formatMembers(style, members)],
-  ];
-}
-
-function formatMembers(style: Style, members: HomeConfig["members"]): string[] {
+function formatMembers(style: Style, members: readonly MemberConfig[]): string[] {
   return members.map((member) => `${member.path}: ${formatMember(style, member)}`);
 }
 
@@ -265,17 +244,10 @@ function formatMember(
   style: Style,
   member: Omit<Membership, "home">,
 ): string {
-  const { id, review_prefix, base_branch, target_branch, protected_refs, source } = member;
+  const { id, protected_refs, source } = member;
   // Only refs that other files protect too need their own note.
   const refs = memberRefs(member).map(([ref, files]) => (files.length === 1 && files[0] === source ? ref : withOrigin(style, ref, files.join(", "))));
-  const parts = [
-    `${id}`,
-    `review_prefix ${review_prefix}`,
-    base_branch !== undefined && `base_branch ${base_branch}`,
-    target_branch !== undefined && `target_branch ${target_branch}`,
-    protected_refs !== undefined && `protected_refs ${refs.join(" ")}`,
-  ];
-  return withOrigin(style, parts.filter((part) => part !== false).join(", "), source);
+  return withOrigin(style, protected_refs === undefined ? id : `${id}, protected_refs ${refs.join(" ")}`, source);
 }
 
 function orNone(style: Style, value: string | null | undefined): string {

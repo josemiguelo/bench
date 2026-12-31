@@ -86,7 +86,7 @@ Fields that aren't set are absent.
 | `wt remove` | `repo`, `worktree` as it was before the removal, `removed`, `branch` (`name`, `deleted`), `hooks[]` (results) |
 | `wt remove --plan` | `repo`, `plan` (always `true`), `worktree`, `branch` (`name`, `action`: `keep` or `delete`, `merged`: true, false, or null), and the [plan fields](#plans) |
 
-**Config.** Fields use the names in [config.md](config.md). `exists` says whether there is a global config file. `source`, `bench_file`, and `origins` say which file a value comes from. `origins` has one key per setting, such as `layout` or `hooks.post_add`. In `config show`, `repos[]` holds the merged `[repos.<name>]` entries, and `repo` is the current or `--repo` repo with all layers applied. It is null outside a git repo. For both, and for each home member with `protected_refs`, `protected_ref_origins` lists the files that protect each ref.
+**Config.** Fields use the names in [config.md](config.md). `exists` says whether there is a global config file. `source`, `bench_file`, and `origins` say which file a value comes from. `origins` has one key per setting, such as `layout` or `hooks.post_add`. In `config show`, `repos[]` holds the merged `[repos.<name>]` entries, and `repo` is the current or `--repo` repo with all layers applied. It is null outside a git repo. Its `home` is present when it is a home itself, with `members[]`. For both, and for each home member with `protected_refs`, `protected_ref_origins` lists the files that protect each ref.
 
 **Repos.** `wt` commands describe a repo with `name`, `path`, `bare`, `trusted`, `bench_file` (or null), `default_branch` (or null), and `default_branch_source`: `config` (global config), `repo` (`.bench.toml`), `origin/HEAD`, `HEAD`, or `unknown`.
 
@@ -94,7 +94,7 @@ Fields that aren't set are absent.
 
 When a `.bench.toml` overrides a setting from `[repos.<name>]`, `warnings` names the setting and both files. A `.bench.toml` with an unknown layout name is a `CONFIG_ERROR` for the `config` commands and a warning for the `wt` commands.
 
-An invalid global config stops every command that reads it with `CONFIG_ERROR`. A home that can't be read is an error for the `config` commands and a warning for the `wt` commands.
+An invalid global config stops every command that reads it with `CONFIG_ERROR`. A home with a problem is an error for the `config` commands, `wt merge`, and `wt remove`, also with `--plan`: it could protect the branch. For the other commands it is a warning.
 
 `wt list --all` lists every repo even when some can't be read. It then exits 1 with the error code of the first one that failed, and `data` holds all repos. Without `--all`, a repo bench can't read returns only the error.
 
@@ -158,7 +158,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
   "hint": "Fix the files above, then run 'bench config validate'.",
   "details": {
     "issues": [
-      { "file": "/home/you/code/app/.bench.toml", "field": "home.env_var", "message": "is required" }
+      { "file": "/home/you/code/app/.bench.toml", "field": "home.members.lib.path", "message": "is required" }
     ]
   }
 }
@@ -166,7 +166,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 
 - `file` is an absolute path. For a file read from a commit it is `<repo>@HEAD:.bench.toml`.
 - `field` is a path inside the file, such as `hooks.post_add[0].argv`. It is absent when the problem is the whole file.
-- `details` is absent when the problem isn't in a config file, such as a config or state directory bench can't use.
+- `details` is absent when the problem isn't in a config file, such as a config or state directory bench can't use, or when `worktree_dir` isn't set.
 
 ## Error codes
 
@@ -177,7 +177,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `UNKNOWN_FLAG` | 2 | The flag doesn't exist |
 | `MISSING_FLAG_VALUE` | 2 | A flag needs a value and has none |
 | `UNEXPECTED_FLAG_VALUE` | 2 | A boolean flag was given a value |
-| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, or bench can't use its state directory |
+| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, bench can't use its state directory, a path in it leads to a linked worktree, a home has a problem during `wt merge` or `wt remove`, or `wt add` has no `worktree_dir` |
 | `NOT_IN_GIT_REPO` | 1 | The current directory, or the `--repo` path, isn't in a git repo |
 | `REPO_NOT_FOUND` | 1 | The `--repo` path doesn't exist, or no home, named repo, or member has this name |
 | `AMBIGUOUS_REPO` | 1 | The `--repo` name stands for more than one repo |
@@ -203,7 +203,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `VIEW_EXISTS` | 1 | The space already has a tab with this name |
 | `VIEW_CONFLICT` | 1 | More than one space or tab has this name, or the space is on another directory |
 | `UNTRUSTED_LAYOUT` | 1 | The layout in the repo's `.bench.toml` runs commands or has a tab with a `role`, and the repo isn't in `trusted_roots` |
-| `NOT_IMPLEMENTED` | 1 | The command, or launching a tab with `role = "agent"`, is planned but not available yet |
+| `NOT_IMPLEMENTED` | 1 | Launching a tab with `role = "agent"` is planned but not available yet |
 | `INTERNAL_ERROR` | 1 | bench hit a bug |
 
 ## Global flags
@@ -215,7 +215,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `--json` | Prints the JSON envelope |
 
 - `bench` alone shows help and exits 0. `bench <group>` alone is a `USAGE_ERROR`.
-- `bench <group> <command> --help` shows the command's own flags, or the group's help while the command isn't available.
+- `bench <group> <command> --help` shows the command's own flags.
 - `--version` wins over `--help`.
 - When both a command and a flag are unknown, the first one on the command line is reported.
 - Unknown commands and flags are errors even with `--help` or `--version`.

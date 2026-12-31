@@ -18,7 +18,7 @@ import {
 /** Global config files, in merge order: later ones win. */
 const GLOBAL_FILES = ["config.toml", "config.local.toml"];
 
-const SCALARS = ["worktree_dir", "default_layout", "default_agent", "mux", "review_command"] as const;
+const SCALARS = ["worktree_dir", "default_layout", "default_agent", "mux"] as const;
 
 /** A [repos.<name>] entry, with both files merged. */
 export interface NamedRepo extends Omit<RepoSettings, "protected_refs">, ProtectedRefs {
@@ -35,19 +35,19 @@ export interface GlobalConfig {
   config_dir: string;
   /** The files that exist, in merge order. */
   files: string[];
-  worktree_dir: string;
+  /** Where new worktrees go. Only `wt add` needs it. */
+  worktree_dir?: string;
   default_layout?: string;
   default_agent?: string;
   /** The terminal multiplexer for sessions. */
   mux?: string;
-  review_command?: string[];
   trusted_roots: string[];
   homes: HomePointer[];
   /** Extra members by home id. */
   home_extensions: Record<string, MemberConfig[]>;
   layouts: NamedLayout[];
   repos: NamedRepo[];
-  /** The file behind each single setting. Settings left at their default are absent. */
+  /** The file behind each single setting. Settings no file has are absent. */
   origins: Partial<Record<(typeof SCALARS)[number], string>>;
 }
 
@@ -62,7 +62,6 @@ export function readGlobalConfig(configDir: string, home: string | undefined, mu
   const config: GlobalConfig = {
     config_dir: configDir,
     files: [],
-    worktree_dir: "all_worktrees",
     trusted_roots: [],
     homes: [],
     home_extensions: {},

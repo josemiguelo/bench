@@ -1,3 +1,4 @@
+import { configError } from "../../config/load.ts";
 import type { HookPhase } from "../../config/schema.ts";
 import { BenchError } from "../../core/errors.ts";
 import type { HookResult, PlannedHook } from "../../core/hooks.ts";
@@ -35,9 +36,12 @@ export interface ChangeTarget {
 /** What a command needs to find a repo. */
 type TargetInput = Pick<CommandInput, "env" | "cwd"> & { flags: FlagValues<typeof REPO_FLAGS & typeof CONFIG_FLAGS> };
 
-export async function openTarget(input: TargetInput): Promise<ChangeTarget> {
+/** `requireHomes` is for commands that protected refs guard: a home bench can't read may protect the branch. */
+export async function openTarget(input: TargetInput, { requireHomes = false } = {}): Promise<ChangeTarget> {
   const workspace = await openWorkspace(input);
   const { homes } = workspace;
+  const homeIssues = homes.flatMap(({ issues }) => issues);
+  if (requireHomes && homeIssues.length > 0) throw configError(homeIssues);
   const location = await locateTarget(workspace, homes, input.flags.repo);
   // Read the settings as if from the repo's root. Otherwise a branch with an old .bench.toml, or
   // none, could be removed from the inside without the guards that protect it from everywhere else.

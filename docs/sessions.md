@@ -11,8 +11,6 @@ bench session close fix            # end its terminals, keep the worktree
 
 These commands keep no records. They look at what is open in your multiplexer each time. They never create, change, or remove a worktree or branch: that is what [`bench wt`](worktrees.md) does, and it never needs a multiplexer.
 
-`list`, `inspect`, `add-repo`, `handoff`, `repair`, `finish`, and `drop` aren't available yet.
-
 ## Choose a multiplexer
 
 The first match wins:
@@ -38,7 +36,7 @@ There are two forms. Mixing them is a `USAGE_ERROR`.
 | Other repo | `--repo <path\|name>` | Not allowed |
 | Name of the space | `<repo> <worktree>`, such as `app fix` | The directory's name, or `--name` |
 
-The worktree has to exist. Create it first with `bench wt add`.
+The worktree has to exist. Create it first with [`bench wt add`](worktrees.md#add-a-worktree).
 
 | The multiplexer has | bench does |
 | --- | --- |

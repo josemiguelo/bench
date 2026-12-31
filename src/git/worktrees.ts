@@ -147,12 +147,18 @@ function canonicalize(path: string): { path: string; exists: boolean } {
 }
 
 /** Lists what git has registered, without inspecting it. Throws GIT_ERROR if the repo can't be read. */
-export async function listRegistered(git: Git, { location }: InventoryRepo): Promise<RegisteredWorktree[]> {
+export async function listRegistered(git: Git, { location }: Pick<InventoryRepo, "location">): Promise<RegisteredWorktree[]> {
   const result = await gitIn(git, location.common_dir, ["worktree", "list", "--porcelain", "-z"]);
   if (!result.ok) {
     throw new BenchError("GIT_ERROR", `bench can't list the worktrees of ${location.root}: ${describeGitFailure(result)}.`);
   }
   return parseWorktreeList(result.stdout, location.root);
+}
+
+/** The worktree that has `branch` checked out. Undefined when none exists on disk, or more than one does. */
+export function findCheckout(registered: readonly RegisteredWorktree[], branch: string): RegisteredWorktree | undefined {
+  const matches = registered.filter((worktree) => worktree.exists && worktree.branch === branch);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 async function inspect(

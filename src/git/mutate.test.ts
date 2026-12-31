@@ -56,6 +56,19 @@ describe("planAdd", () => {
     expect(git(fixture.path, "for-each-ref", "--format=%(upstream)", "refs/heads/x")).toBe("");
   });
 
+  test("needs worktree_dir, but only in a bare repo", async () => {
+    const fixture = newFixture();
+    const repo = await configure(fixture, { worktree_dir: undefined });
+    await expect(add(repo, "x")).rejects.toMatchObject({
+      code: "CONFIG_ERROR",
+      message: "bench doesn't know where to put worktrees for this repo: worktree_dir isn't set.",
+      hint: expect.stringContaining('worktree_dir = "worktrees"'),
+    });
+    await expect(add({ ...repo, location: { ...repo.location, bare: false } }, "x")).rejects.toMatchObject({ code: "GIT_ERROR" });
+    fixture.add("feature", "main");
+    expect((await remove(repo, "feature")).blockers).toEqual([]);
+  });
+
   test("needs a base when the default branch is unknown", async () => {
     const repo = await configure(newFixture(), { default_branch: null });
     await expect(add(repo, "x")).rejects.toMatchObject({ code: "USAGE_ERROR", hint: expect.stringContaining("--base") });

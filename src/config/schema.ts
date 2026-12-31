@@ -36,8 +36,6 @@ export interface RepoSettings {
   worktree_dir?: string;
   /** Name of a global layout, or the layout itself. */
   layout?: string | Layout;
-  review_command?: string[];
-  depends_on?: string[];
   hooks?: Partial<Record<HookPhase, HookConfig[]>>;
 }
 
@@ -45,9 +43,6 @@ export interface MemberConfig {
   id: string;
   /** Canonical path of the member's repo. */
   path: string;
-  review_prefix: string;
-  base_branch?: string;
-  target_branch?: string;
   protected_refs?: string[];
   /** The files that protect each ref. Present together with protected_refs. */
   protected_ref_origins?: Record<string, string[]>;
@@ -55,14 +50,8 @@ export interface MemberConfig {
   source: string;
 }
 
+/** A [home] table, which makes a repo a home. It can be empty. */
 export interface HomeConfig {
-  /** Undefined when the file leaves it to the repo's directory name. */
-  id?: string;
-  env_var: string;
-  allowed_agents: string[];
-  default_agent: string;
-  /** Prefix for reviews of the home itself. */
-  self_review_prefix?: string;
   members: MemberConfig[];
 }
 
@@ -98,7 +87,6 @@ export interface GlobalFile {
   default_layout?: string;
   default_agent?: string;
   mux?: string;
-  review_command?: string[];
   trusted_roots?: string[];
   homes: HomePointer[];
   home_extensions: { home: string; members: MemberConfig[] }[];
@@ -112,8 +100,6 @@ export interface FileContext {
   home: string | undefined;
 }
 
-const ENV_VAR = /^[A-Z][A-Z0-9_]*$/;
-
 // The parsers report every problem and return whatever is valid. A caller that needs a valid
 // config checks for reported issues.
 
@@ -124,7 +110,6 @@ export function parseGlobalFile(reader: TableReader, context: FileContext): Glob
     default_layout: reader.string("default_layout"),
     default_agent: reader.id("default_agent"),
     mux: reader.string("mux"),
-    review_command: reader.argv("review_command"),
     trusted_roots: reader.absolutePaths("trusted_roots", home)?.map(canonicalPath),
     homes: [],
     home_extensions: [],
@@ -187,8 +172,6 @@ function parseRepoSettings(reader: TableReader): RepoSettings {
     protected_refs: reader.strings("protected_refs"),
     worktree_dir: reader.relativePath("worktree_dir"),
     layout: parseLayoutChoice(reader),
-    review_command: reader.argv("review_command"),
-    depends_on: reader.strings("depends_on"),
     hooks: parseHooks(reader),
   });
 }
@@ -259,35 +242,10 @@ function parseLayout(reader: TableReader): Layout {
   return { tabs };
 }
 
-function parseHome(reader: TableReader, context: FileContext): HomeConfig | undefined {
-  reader.require("env_var", "allowed_agents", "default_agent");
-  const id = reader.id("id");
-
-  const env_var = reader.string("env_var");
-  if (env_var !== undefined && !ENV_VAR.test(env_var)) {
-    reader.report("env_var", "must start with a capital letter and use only capital letters, digits, and '_'");
-  }
-
-  const allowed_agents = parseAllowedAgents(reader);
-  const default_agent = reader.string("default_agent");
-  if (default_agent !== undefined && allowed_agents !== undefined && !allowed_agents.includes(default_agent)) {
-    reader.report("default_agent", `is '${default_agent}', which isn't in allowed_agents`);
-  }
-
-  const self_review_prefix = reader.string("self_review_prefix");
+function parseHome(reader: TableReader, context: FileContext): HomeConfig {
   const members = parseMembers(reader, context);
   reader.rejectUnknown();
-  if (env_var === undefined || allowed_agents === undefined || default_agent === undefined) return undefined;
-  return defined({ id, env_var, allowed_agents, default_agent, self_review_prefix, members });
-}
-
-function parseAllowedAgents(reader: TableReader): string[] | undefined {
-  const agents = reader.ids("allowed_agents");
-  if (agents?.length === 0) reader.report("allowed_agents", "needs at least one agent");
-  agents?.forEach((agent, index) => {
-    if (agents.indexOf(agent) !== index) reader.report("allowed_agents", `repeats '${agent}'`, index);
-  });
-  return agents;
+  return { members };
 }
 
 function parseMembers(reader: TableReader, { source, home }: FileContext): MemberConfig[] {
@@ -296,26 +254,14 @@ function parseMembers(reader: TableReader, { source, home }: FileContext): Membe
     const validName = membersReader!.checkName(id);
     const member = membersReader!.table(id);
     if (member === undefined) return [];
-    member.require("path", "review_prefix");
+    member.require("path");
     const path = member.absolutePath("path", home);
-    const review_prefix = member.string("review_prefix");
-    const base_branch = member.string("base_branch");
-    const target_branch = member.string("target_branch");
     const protected_refs = member.strings("protected_refs");
     const protected_ref_origins = protected_refs && Object.fromEntries(protected_refs.map((ref) => [ref, [source]]));
     member.rejectUnknown();
-    if (!validName || path === undefined || review_prefix === undefined) return [];
+    if (!validName || path === undefined) return [];
     return [
-      defined({
-        id,
-        path: canonicalPath(path),
-        review_prefix,
-        base_branch,
-        target_branch,
-        protected_refs,
-        protected_ref_origins,
-        source,
-      }),
+      defined({ id, path: canonicalPath(path), protected_refs, protected_ref_origins, source }),
     ];
   });
 }

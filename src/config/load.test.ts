@@ -37,7 +37,6 @@ describe("global config files", () => {
         value: {
           config_dir,
           files: [],
-          worktree_dir: "all_worktrees",
           trusted_roots: [],
           homes: [],
           home_extensions: {},
@@ -63,7 +62,6 @@ describe("global config files", () => {
 worktree_dir = "trees"
 default_layout = "dev"
 default_agent = "alpha"
-review_command = ["review", ""]
 trusted_roots = ["~/code", "/srv/"]
 
 [homes]
@@ -71,9 +69,6 @@ hq = "~/code/hq"
 
 [home_extensions.hq.members.extra]
 path = "~/code/extra"
-review_prefix = "X"
-base_branch = "develop"
-target_branch = "main"
 protected_refs = ["release"]
 
 [layouts.dev]
@@ -88,15 +83,12 @@ default_branch = "custom"
 protected_refs = ["main"]
 worktree_dir = "wt"
 layout = "dev"
-review_command = ["r"]
-depends_on = ["lib"]
 hooks.post_add = [{ argv = ["true"] }]
 `);
     expect(config).toMatchObject({
       worktree_dir: "trees",
       default_layout: "dev",
       default_agent: "alpha",
-      review_command: ["review", ""],
       trusted_roots: ["/home/me/code", "/srv"],
       homes: [{ id: "hq", bare_path: "/home/me/code/hq", source: main }],
       home_extensions: {
@@ -104,9 +96,6 @@ hooks.post_add = [{ argv = ["true"] }]
           {
             id: "extra",
             path: "/home/me/code/extra",
-            review_prefix: "X",
-            base_branch: "develop",
-            target_branch: "main",
             protected_refs: ["release"],
             protected_ref_origins: { release: [main] },
             source: main,
@@ -131,13 +120,11 @@ hooks.post_add = [{ argv = ["true"] }]
           protected_refs: ["main"],
           worktree_dir: "wt",
           layout: "dev",
-          review_command: ["r"],
-          depends_on: ["lib"],
           hooks: { post_add: [{ argv: ["true"], fail_closed: true }] },
           origins: { path: main, default_branch: main, layout: main, "hooks.post_add": main },
         },
       ],
-      origins: { worktree_dir: main, default_layout: main, default_agent: main, review_command: main },
+      origins: { worktree_dir: main, default_layout: main, default_agent: main },
     });
   });
 
@@ -149,8 +136,11 @@ hooks.post_add = [{ argv = ["true"] }]
     ['default_agent = "a b"', "default_agent: isn't a valid name"],
     ['mux = "tmx"', "mux: is 'tmx', which bench doesn't support; use herdr"],
     ["mux = 1", "mux: "],
-    ["review_command = []", "review_command: must start with the program to run"],
-    ['review_command = "x"', "review_command: must be a list"],
+    ['review_command = ["x"]', "review_command: isn't a field bench knows"],
+    ['[repos.x]\npath = "/x"\nreview_command = ["x"]', "repos.x.review_command: isn't a field"],
+    ['[repos.x]\npath = "/x"\ndepends_on = ["y"]', "repos.x.depends_on: isn't a field"],
+    ['[layouts.dev]\ntabs = [{ name = "a", command = [] }]', "layouts.dev.tabs[0].command: must start with the program to run"],
+    ['[layouts.dev]\ntabs = [{ name = "a", command = "x" }]', "layouts.dev.tabs[0].command: must be a list"],
     ['trusted_roots = ["code"]', "trusted_roots[0]: must be an absolute path"],
     ["bogus = 1", "bogus: isn't a field bench knows"],
     ["__proto__ = 1", "__proto__: isn't a field bench knows"],
@@ -162,7 +152,7 @@ hooks.post_add = [{ argv = ["true"] }]
     ['[homes]\na = "/x"\nb = "/x/"', "homes.b: points to the same repo as 'a'"],
     ["[home_extensions.nope]", "home_extensions.nope: extends a home that [homes] doesn't declare"],
     ['[homes]\nhq = "/x"\n[home_extensions.hq]\nbogus = 1', "home_extensions.hq.bogus: isn't a field"],
-    ['[homes]\nhq = "/x"\n[home_extensions.hq.members.m]\npath = "/m"', "home_extensions.hq.members.m.review_prefix: is required"],
+    ['[homes]\nhq = "/x"\n[home_extensions.hq.members.m]', "home_extensions.hq.members.m.path: is required"],
     ["[layouts.dev]", "layouts.dev.tabs: is required"],
     ["[layouts.dev]\ntabs = []", "layouts.dev.tabs: needs at least one tab"],
     ["[layouts.dev]\ntabs = [{}]", "layouts.dev.tabs[0].name: is required"],
@@ -227,16 +217,15 @@ hooks.post_add = [{ argv = ["true"] }]
 describe("config.local.toml", () => {
   test("replaces single settings and adds trusted roots", () => {
     const config = load(
-      'worktree_dir = "a"\ndefault_agent = "one"\nreview_command = ["a", "b"]\ntrusted_roots = ["/x", "/y"]',
-      'default_agent = "two"\nreview_command = ["c"]\ntrusted_roots = ["/y", "/z"]',
+      'worktree_dir = "a"\ndefault_agent = "one"\ntrusted_roots = ["/x", "/y"]',
+      'default_agent = "two"\ntrusted_roots = ["/y", "/z"]',
     );
     expect(config).toMatchObject({
       files: [config.main, config.local],
       worktree_dir: "a",
       default_agent: "two",
-      review_command: ["c"],
       trusted_roots: ["/x", "/y", "/z"],
-      origins: { worktree_dir: config.main, default_agent: config.local, review_command: config.local },
+      origins: { worktree_dir: config.main, default_agent: config.local },
     });
   });
 
@@ -263,7 +252,7 @@ describe("config.local.toml", () => {
 
   test("an extended member keeps its protected refs, and names every file behind them", () => {
     const member = (id: string, refs?: string) =>
-      `[home_extensions.hq.members.${id}]\npath = "/${id}"\nreview_prefix = "X"\n${refs === undefined ? "" : `protected_refs = ${refs}\n`}`;
+      `[home_extensions.hq.members.${id}]\npath = "/${id}"\n${refs === undefined ? "" : `protected_refs = ${refs}\n`}`;
     const { home_extensions, main, local } = load(
       `[homes]\nhq = "/hq"\n${member("both", '["a", "b"]')}${member("kept", '["a"]')}${member("emptied", '["a"]')}${member("added")}${member("none")}`,
       `${member("both", '["c", "b", "c"]')}${member("kept")}${member("emptied", "[]")}${member("added", '["d"]')}${member("none")}`,
@@ -278,16 +267,15 @@ describe("config.local.toml", () => {
   });
 
   test("extends homes from config.toml, member by member", () => {
-    const member = (id: string, prefix: string) =>
-      `[home_extensions.hq.members.${id}]\npath = "/${id}"\nreview_prefix = "${prefix}"\n`;
+    const member = (id: string, path: string) => `[home_extensions.hq.members.${id}]\npath = "/${path}"\n`;
     const { home_extensions, main, local } = load(
       `[homes]\nhq = "/hq"\n${member("one", "A")}${member("two", "A")}`,
       `${member("two", "B")}${member("three", "B")}`,
     );
-    expect(home_extensions.hq?.map(({ id, review_prefix, source }) => [id, review_prefix, source])).toEqual([
-      ["one", "A", main],
-      ["two", "B", local],
-      ["three", "B", local],
+    expect(home_extensions.hq?.map(({ id, path, source }) => [id, path, source])).toEqual([
+      ["one", "/A", main],
+      ["two", "/B", local],
+      ["three", "/B", local],
     ]);
   });
 
@@ -347,8 +335,6 @@ describe(".bench.toml", () => {
 default_branch = "main"
 protected_refs = ["release"]
 worktree_dir = "trees"
-review_command = ["review"]
-depends_on = ["lib"]
 
 [layout]
 tabs = [{ name = "edit" }]
@@ -363,38 +349,26 @@ fail_closed = false
 argv = ["bun", "test"]
 
 [home]
-id = "hq"
-env_var = "HQ_HOME"
-allowed_agents = ["alpha", "beta"]
-default_agent = "beta"
 
 [home.members.app]
 path = "~/code/app"
-review_prefix = "APP"
 `);
     expect(issues).toEqual([]);
     expect(value).toEqual({
       default_branch: "main",
       protected_refs: ["release"],
       worktree_dir: "trees",
-      review_command: ["review"],
-      depends_on: ["lib"],
       layout: { tabs: [{ name: "edit", focus: false }] },
       hooks: {
         post_add: [{ name: "install", argv: ["bun", "install"], timeout_ms: 5000, fail_closed: false }],
         pre_merge: [{ argv: ["bun", "test"], fail_closed: true }],
       },
       home: {
-        id: "hq",
-        env_var: "HQ_HOME",
-        allowed_agents: ["alpha", "beta"],
-        default_agent: "beta",
-        members: [{ id: "app", path: "/home/me/code/app", review_prefix: "APP", source: "/app/.bench.toml" }],
+        members: [{ id: "app", path: "/home/me/code/app", source: "/app/.bench.toml" }],
       },
     });
   });
 
-  const HOME_TABLE = '[home]\nenv_var = "HQ"\nallowed_agents = ["a"]\ndefault_agent = "a"\n';
   test.each([
     ["default_branch = ' '", "default_branch: must be a non-empty string"],
     ["protected_refs = ['ok', '']", "protected_refs[1]: must be a non-empty string"],
@@ -411,27 +385,28 @@ review_prefix = "APP"
     ["[[hooks.post_add]]\nargv = ['x']\ntimeout = 1", "hooks.post_add[0].timeout: isn't a field"],
     ["[[hooks.post_add]]\nargv = ['x']\ntimeout_ms = 0", "hooks.post_add[0].timeout_ms: must be a whole number"],
     ["[[hooks.post_add]]\nargv = ['x']\nfail_closed = 'no'", "hooks.post_add[0].fail_closed: must be true or false"],
-    [HOME_TABLE.replace('"HQ"', '"hq"'), "home.env_var: must start with a capital letter"],
-    [HOME_TABLE.replace('default_agent = "a"', 'default_agent = "b"'), "home.default_agent: is 'b'"],
-    [HOME_TABLE.replace('["a"]', '["a", "a"]'), "home.allowed_agents[1]: repeats 'a'"],
-    [HOME_TABLE.replace('["a"]', '["a", "b c"]'), "home.allowed_agents[1]: isn't a valid name"],
-    [`${HOME_TABLE}id = "a/b"`, "home.id: isn't a valid name"],
-    [`${HOME_TABLE}bogus = 1`, "home.bogus: isn't a field"],
-    [`${HOME_TABLE}self_review_prefix = ""`, "home.self_review_prefix: must be a non-empty string"],
-    [`${HOME_TABLE}self_review_prefix = 1`, "home.self_review_prefix: must be a non-empty string"],
-    [`${HOME_TABLE}[home.members.x]\nreview_prefix = "X"`, "home.members.x.path: is required"],
-    [`${HOME_TABLE}[home.members.x]\nreview_prefix = "X"\npath = "x"`, "home.members.x.path: must be an absolute path"],
-    [`${HOME_TABLE}[home.members.x]\nreview_prefix = "X"\npath = "/x"\nbase = "y"`, "home.members.x.base: isn't a field"],
+    ["review_command = ['x']", "review_command: isn't a field"],
+    ["depends_on = ['x']", "depends_on: isn't a field"],
+    ["home = 1", "home: must be a table"],
+    ["[home]\nid = 'a'", "home.id: isn't a field"],
+    ["[home]\nenv_var = 'HQ'", "home.env_var: isn't a field"],
+    ["[home]\nallowed_agents = ['a']", "home.allowed_agents: isn't a field"],
+    ["[home]\ndefault_agent = 'a'", "home.default_agent: isn't a field"],
+    ["[home]\nself_review_prefix = 'X'", "home.self_review_prefix: isn't a field"],
+    ["[home.members.x]", "home.members.x.path: is required"],
+    ["[home.members.x]\npath = 'x'", "home.members.x.path: must be an absolute path"],
+    ["[home.members.x]\npath = '/x'\nreview_prefix = 'X'", "home.members.x.review_prefix: isn't a field"],
+    ["[home.members.x]\npath = '/x'\nbase_branch = 'y'", "home.members.x.base_branch: isn't a field"],
+    ["[home.members.x]\npath = '/x'\ntarget_branch = 'y'", "home.members.x.target_branch: isn't a field"],
   ])("rejects %j", (text, expected) => {
     const found = benchIssues(text);
     expect(found).toHaveLength(1);
     expect(found[0]).toStartWith(expected);
   });
 
-  test("requires the fields of [home]", () => {
-    expect(benchIssues("[home]")).toEqual(
-      ["env_var", "allowed_agents", "default_agent"].map((field) => `home.${field}: is required`),
-    );
+  test("[home] can be empty, or have only members", () => {
+    expect(bench("[home]")).toEqual({ value: { home: { members: [] } }, issues: [] });
+    expect(bench('[home.members.x]\npath = "/x"')).toEqual({ value: { home: { members: [{ id: "x", path: "/x", source: "/app/.bench.toml" }] } }, issues: [] });
   });
 });
 

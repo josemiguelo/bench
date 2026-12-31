@@ -52,7 +52,7 @@ interface Route {
   readonly commandName: string | undefined;
   /** The first name bench doesn't know, with its group: `nope` or `wt nope`. */
   readonly unknown: string | undefined;
-  /** Undefined while the command isn't implemented. */
+  /** Undefined without a command name, or with an unknown one. */
   readonly command: Command | undefined;
 }
 
@@ -66,8 +66,9 @@ function findRoute(argv: readonly string[]): Route {
   if (commandName === undefined) return { ...none, path: group.name, group };
 
   const path = `${group.name} ${commandName}`;
-  if (!hasCommand(group, commandName)) return { ...none, path: group.name, group, unknown: path };
-  return { path, group, commandName, unknown: undefined, command: COMMANDS.get(path) };
+  const command = COMMANDS.get(path);
+  if (!hasCommand(group, commandName) || command === undefined) return { ...none, path: group.name, group, unknown: path };
+  return { path, group, commandName, unknown: undefined, command };
 }
 
 async function dispatch(
@@ -96,13 +97,10 @@ async function dispatch(
       hint: `Run '${helpCommand(group)}' to see what you can run.`,
     });
   }
-  if (commandName === undefined) {
+  if (command === undefined) {
     throw new BenchError("USAGE_ERROR", `'bench ${path}' needs a command.`, {
       hint: `Run '${helpCommand(group)}' to see what you can run.`,
     });
-  }
-  if (command === undefined) {
-    throw new BenchError("NOT_IMPLEMENTED", `'bench ${path}' isn't available yet.`);
   }
   const args = readArguments(path, command, positionals.slice(2), passthrough);
   return command.run({ flags, args, passthrough, ...surroundings });

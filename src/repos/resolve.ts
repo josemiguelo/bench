@@ -41,11 +41,10 @@ export interface ResolvedRepo {
   /** The default branch, plus what [repos.<name>], .bench.toml, and any home protect. */
   protected_refs: string[];
   protected_ref_origins: ProtectedRefs["protected_ref_origins"];
-  worktree_dir: string;
+  /** Where new worktrees go, relative to the repo. Undefined when no layer sets it. */
+  worktree_dir?: string;
   layout?: string | Layout;
   default_agent?: string;
-  review_command?: string[];
-  depends_on: string[];
   hooks: Record<HookPhase, HookConfig[]>;
   /** The file behind each setting. Settings left at their default are absent. */
   origins: Origins;
@@ -107,11 +106,9 @@ export async function applyLayers(
       ...(bench.protected_refs ?? []).map((ref) => [ref, [benchSource!]] as const),
       ...memberships.flatMap(memberRefs),
     ]),
-    worktree_dir: settings.worktree_dir ?? config.worktree_dir,
+    worktree_dir: settings.worktree_dir,
     layout: settings.layout,
     default_agent: config.default_agent,
-    review_command: settings.review_command,
-    depends_on: [...new Set(settings.depends_on)],
     hooks: Object.fromEntries(HOOK_PHASES.map((phase) => [phase, settings.hooks?.[phase] ?? []])) as ResolvedRepo["hooks"],
     origins,
     home: bench.home,
@@ -120,9 +117,9 @@ export async function applyLayers(
   };
 }
 
-function globalLayer({ worktree_dir, default_layout, review_command, origins }: GlobalConfig): Layer {
+function globalLayer({ worktree_dir, default_layout, origins }: GlobalConfig): Layer {
   return {
-    settings: { worktree_dir, layout: default_layout, review_command },
+    settings: { worktree_dir, layout: default_layout },
     source: { ...origins, layout: origins.default_layout },
   };
 }

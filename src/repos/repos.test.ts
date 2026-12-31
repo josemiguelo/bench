@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { readGlobalConfig } from "../config/load.ts";
 import { createGit } from "../git/exec.ts";
 import { GIT_ENV, git, makeScratch, RepoFixture, writeFiles } from "../testing/git-fixture.ts";
@@ -44,15 +44,15 @@ describe("finding .bench.toml", () => {
       bench_file: join(feature, ".bench.toml"),
     });
     rmSync(join(feature, ".bench.toml"));
-    expect(await resolve(open(feature))).toMatchObject({ worktree_dir: "all_worktrees", bench_file: null });
+    expect(await resolve(open(feature))).toMatchObject({ worktree_dir: undefined, bench_file: null });
   });
 
   test("in a normal clone, reads the clone's file", async () => {
     const path = join(scratch, "clone");
     git(scratch, "init", "--quiet", path);
-    writeFiles(path, { ".bench.toml": 'depends_on = ["lib", "lib"]', "src/x": "" });
+    writeFiles(path, { ".bench.toml": 'worktree_dir = "trees"', "src/x": "" });
     expect(await resolve(open(join(path, "src")))).toMatchObject({
-      depends_on: ["lib"],
+      worktree_dir: "trees",
       bench_file: join(path, ".bench.toml"),
     });
   });
@@ -86,9 +86,56 @@ describe("finding .bench.toml", () => {
     const repo = newRepo();
     const custom = join(repo.path, "trees/custom");
     git(repo.path, "worktree", "add", "--quiet", "-b", "custom", custom, "main");
-    writeFileSync(join(custom, ".bench.toml"), 'depends_on = ["custom"]');
-    const config = `[repos.fork]\npath = "${repo.path}"\ndefault_branch = "custom"\nworktree_dir = "trees"`;
-    expect((await resolve(open(repo.path, config))).depends_on).toEqual(["custom"]);
+    writeFileSync(join(custom, ".bench.toml"), 'layout = "own"');
+    const config = `[repos.fork]\npath = "${repo.path}"\ndefault_branch = "custom"`;
+    expect(await resolve(open(repo.path, config))).toMatchObject({ layout: "own", bench_file: join(custom, ".bench.toml") });
+  });
+
+  test("in a bare root, finds the default branch's worktree wherever git has it", async () => {
+    for (const place of ["main", "custom/main", "../elsewhere"]) {
+      const repo = newRepo();
+      const path = join(repo.path, place);
+      git(repo.path, "worktree", "move", repo.worktree("main"), (mkdirSync(dirname(path), { recursive: true }), path));
+      writeFileSync(join(path, ".bench.toml"), 'worktree_dir = "found"');
+      expect(await resolve(open(repo.path))).toMatchObject({ worktree_dir: "found", bench_file: join(path, ".bench.toml") });
+    }
+  });
+
+  test("in a bare root, origin/HEAD names the worktree before HEAD does", async () => {
+    const repo = newRepo();
+    const next = repo.add("next", "main");
+    repo.setOrigin("next", git(repo.path, "rev-parse", "next"));
+    writeFileSync(join(repo.worktree("main"), ".bench.toml"), 'worktree_dir = "head"');
+    writeFileSync(join(next, ".bench.toml"), 'worktree_dir = "origin"');
+    expect((await resolve(open(repo.path))).worktree_dir).toBe("head");
+    git(repo.path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/next");
+    expect((await resolve(open(repo.path))).worktree_dir).toBe("origin");
+  });
+
+  test("never reads a directory git hasn't registered", async () => {
+    const repo = newRepo();
+    commitBench(repo, "main", 'protected_refs = ["committed"]');
+    git(repo.path, "worktree", "remove", repo.worktree("main"));
+    writeFiles(repo.path, { "all_worktrees/main/.bench.toml": 'protected_refs = ["fake"]', "trees/main/.bench.toml": 'protected_refs = ["fake"]' });
+    for (const config of ["", 'worktree_dir = "all_worktrees"', `[repos.x]\npath = "${repo.path}"\nworktree_dir = "trees"`]) {
+      expect(await resolve(open(repo.path, config))).toMatchObject({
+        protected_refs: ["main", "committed"],
+        bench_file: `${repo.path}@HEAD:.bench.toml`,
+      });
+    }
+  });
+
+  test("reads the commit at HEAD when two worktrees have the default branch, or its directory is gone", async () => {
+    const repo = newRepo();
+    commitBench(repo, "main", 'worktree_dir = "committed"');
+    writeFileSync(join(repo.worktree("main"), ".bench.toml"), 'worktree_dir = "edited"');
+    const second = join(repo.path, "second");
+    git(repo.path, "worktree", "add", "--quiet", "--force", second, "main");
+    expect((await resolve(open(repo.path))).worktree_dir).toBe("committed");
+    git(repo.path, "worktree", "remove", second);
+    expect((await resolve(open(repo.path))).worktree_dir).toBe("edited");
+    rmSync(repo.worktree("main"), { recursive: true });
+    expect((await resolve(open(repo.path))).worktree_dir).toBe("committed");
   });
 
   test("an invalid file is a CONFIG_ERROR", async () => {
@@ -144,17 +191,17 @@ describe("layers", () => {
 
   test("later layers win, field by field and hook phase by hook phase", async () => {
     const repo = newRepo();
-    commitBench(repo, "main", 'review_command = ["bench"]\n[[hooks.pre_merge]]\nargv = ["bench"]');
+    commitBench(repo, "main", 'layout = "other"\n[[hooks.pre_merge]]\nargv = ["bench"]');
     const hook = (phase: string, name: string) => `hooks.${phase} = [{ argv = ["${name}"] }]\n`;
     const workspace = open(
       repo.path,
-      `review_command = ["global"]\nworktree_dir = "global"\n[repos.x]\npath = "${repo.path}"\nreview_command = ["entry"]\n${hook("pre_merge", "main")}${hook("post_add", "main")}`,
+      `worktree_dir = "global"\n${LAYOUTS}[repos.x]\npath = "${repo.path}"\nlayout = "dev"\n${hook("pre_merge", "main")}${hook("post_add", "main")}`,
       `[repos.x]\n${hook("pre_remove", "local")}`,
     );
     const resolved = await resolve(workspace);
     const [main, local] = workspace.config.files;
     expect(resolved).toMatchObject({
-      review_command: ["bench"],
+      layout: "other",
       worktree_dir: "global",
       hooks: {
         pre_merge: [{ argv: ["bench"] }],
@@ -162,7 +209,7 @@ describe("layers", () => {
         pre_remove: [{ argv: ["local"] }],
         post_merge: [],
       },
-      origins: { worktree_dir: main!, "hooks.pre_remove": local!, "hooks.post_add": main!, review_command: resolved.bench_file! },
+      origins: { worktree_dir: main!, "hooks.pre_remove": local!, "hooks.post_add": main!, layout: resolved.bench_file! },
     });
   });
 
@@ -173,7 +220,7 @@ describe("layers", () => {
     commitBench(
       hq,
       "main",
-      `[home]\nenv_var = "HQ"\nallowed_agents = ["a"]\ndefault_agent = "a"\n[home.members.m]\npath = "${repo.path}"\nreview_prefix = "M"\nprotected_refs = ["member", "main"]`,
+      `[home]\n[home.members.m]\npath = "${repo.path}"\nprotected_refs = ["member", "main"]`,
     );
     const workspace = open(
       repo.path,
@@ -204,8 +251,6 @@ describe("layers", () => {
 default_branch = "${value}"
 worktree_dir = "${value}"
 layout = "${value}"
-review_command = ["${value}"]
-depends_on = ["${value}"]
 protected_refs = ["${value}"]
 hooks.post_add = [{ argv = ["${value}"] }]
 hooks.pre_merge = [{ argv = ["${value}"] }]
@@ -215,7 +260,7 @@ hooks.post_merge = [{ argv = ["${value}"] }]
     const layouts = '[layouts.dev]\ntabs = [{ name = "d" }]\n[layouts.other]\ntabs = [{ name = "o" }]\n';
     commitBench(repo, "main", settings("other"));
     const cwd = repo.worktree("main");
-    const workspace = open(cwd, `[repos.x]\npath = "${repo.path}"\n${settings("dev")}${layouts}`, '[repos.x]\ndepends_on = ["local"]');
+    const workspace = open(cwd, `[repos.x]\npath = "${repo.path}"\n${settings("dev")}${layouts}`, '[repos.x]\nworktree_dir = "local"');
     const bench = join(cwd, ".bench.toml");
     const [main, local] = workspace.config.files;
     expect((await resolve(workspace)).warnings).toEqual(
@@ -223,17 +268,15 @@ hooks.post_merge = [{ argv = ["${value}"] }]
         "default_branch",
         "worktree_dir",
         "layout",
-        "review_command",
-        "depends_on",
         "hooks.post_add",
         "hooks.pre_merge",
         "hooks.pre_remove",
         "hooks.post_merge",
-      ].map((name) => `${name} in ${bench} overrides [repos.x] in ${name === "depends_on" ? local : main}`),
+      ].map((name) => `${name} in ${bench} overrides [repos.x] in ${name === "worktree_dir" ? local : main}`),
     );
 
     // Equal values and global defaults aren't overrides.
-    const same = open(cwd, `review_command = ["global"]\n[repos.x]\npath = "${repo.path}"\n${settings("other")}${layouts}`);
+    const same = open(cwd, `worktree_dir = "global"\n[repos.x]\npath = "${repo.path}"\n${settings("other")}${layouts}`);
     expect((await resolve(same)).warnings).toEqual([]);
   });
 
@@ -250,7 +293,6 @@ hooks.post_merge = [{ argv = ["${value}"] }]
       code: "CONFIG_ERROR",
       details: {
         issues: [
-          { file, field: "worktree_dir", message: `is 'all_worktrees', but bench found this file with 'trees' from ${table}` },
           { file, field: "default_branch", message: `is 'main', but bench found this file with 'custom' from ${table}` },
         ],
       },
@@ -258,13 +300,19 @@ hooks.post_merge = [{ argv = ["${value}"] }]
     // Inside the worktree, the entry isn't needed to find the file, so it is an override.
     expect((await resolve(open(custom, config))).warnings).toHaveLength(2);
 
-    writeFileSync(file, 'default_branch = "custom"\nworktree_dir = "trees/"');
-    expect(await resolve(open(repo.path, config))).toMatchObject({ default_branch: "custom", bench_file: file });
+    // worktree_dir doesn't lead to the file, so it is an override everywhere.
+    writeFileSync(file, 'default_branch = "custom"\nworktree_dir = "all_worktrees"');
+    expect(await resolve(workspace)).toMatchObject({
+      default_branch: "custom",
+      worktree_dir: "all_worktrees",
+      bench_file: file,
+      warnings: [`worktree_dir in ${file} overrides ${table}`],
+    });
   });
 
   test("a layout the global config doesn't have is a warning, and an issue of a home", async () => {
     const repo = newRepo();
-    commitBench(repo, "main", 'layout = "nope"\n[home]\nenv_var = "HQ"\nallowed_agents = ["a"]\ndefault_agent = "a"');
+    commitBench(repo, "main", 'layout = "nope"\n[home]');
     const file = join(repo.worktree("main"), ".bench.toml");
     const message = "names the layout 'nope', which your global config doesn't declare";
     expect((await resolve(open(repo.path))).warnings).toEqual([`${file}: layout: ${message}`]);
@@ -298,8 +346,8 @@ describe("homes", () => {
   const lib = newRepo();
   const hq = newRepo();
   const member = (table: string, id: string, path: string, extra = "") =>
-    `[${table}.members.${id}]\npath = "${path}"\nreview_prefix = "${id}"\n${extra}`;
-  const HOME = '[home]\nenv_var = "HQ"\nallowed_agents = ["a"]\ndefault_agent = "a"\n';
+    `[${table}.members.${id}]\npath = "${path}"\n${extra}`;
+  const HOME = '[home]\n';
   commitBench(hq, "main", HOME + member("home", "app", app.path, 'protected_refs = ["release"]\n'));
   const HOMES = `[homes]\nhq = "${hq.path}"\n`;
 
@@ -312,7 +360,6 @@ describe("homes", () => {
       id: "hq",
       bench_file: bench,
       issues: [],
-      settings: { env_var: "HQ", allowed_agents: ["a"], default_agent: "a" },
       members: [
         { id: "app", path: "/moved", source: local },
         { id: "lib", path: lib.path, source: local },
@@ -325,9 +372,9 @@ describe("homes", () => {
     expect(resolved).toMatchObject({
       name: "app",
       protected_refs: ["main", "release"],
-      memberships: [{ home: "hq", id: "app", review_prefix: "app" }],
+      memberships: [{ home: "hq", id: "app" }],
     });
-    expect((await resolve(open(hq.path, HOMES))).home).toMatchObject({ env_var: "HQ" });
+    expect((await resolve(open(hq.path, HOMES))).home).toMatchObject({ members: [{ id: "app" }] });
   });
 
   test("an extension can only add to a member's protected refs", async () => {
@@ -375,6 +422,26 @@ describe("homes", () => {
     ]);
     expect(gone?.members.map(({ id }) => id)).toEqual(["app"]);
     expect(noHome?.issues[0]?.message).toContain("has no [home]");
+  });
+
+  test("a path to a linked worktree is a problem, and names the root", async () => {
+    const problem = (root: string) => `points to a linked worktree, not the repo root ${root}`;
+    const container = join(scratch, "container");
+    git(scratch, "clone", "--quiet", "--bare", app.path, join(container, ".bare"));
+    writeFileSync(join(container, ".git"), "gitdir: ./.bare\n");
+    const workspace = open(
+      scratch,
+      `[homes]\nlinked = "${hq.worktree("main")}"\n${HOMES.replace("[homes]\n", "")}[repos.fork]\npath = "${lib.worktree("main")}"\n`,
+      member("home_extensions.hq", "lib", lib.worktree("main")) + member("home_extensions.hq", "gone", "/nope") + member("home_extensions.hq", "box", container),
+    );
+    const [main, local] = workspace.config.files;
+    const [linked, home] = await loadHomes(workspace);
+    expect(linked?.issues).toEqual([{ file: main!, field: "homes.linked", message: expect.stringContaining(problem(hq.path)) }]);
+    expect(home?.issues).toEqual([{ file: local!, field: "home_extensions.hq.members.lib.path", message: problem(lib.path) }]);
+    for (const name of ["fork", "lib"]) {
+      await expect(resolve(workspace, name)).rejects.toMatchObject({ code: "CONFIG_ERROR", message: `'${name}' ${problem(lib.path)}.` });
+    }
+    expect((await resolve(workspace, "box")).path).toBe(container);
   });
 
   test("resolve names of [repos] entries", async () => {

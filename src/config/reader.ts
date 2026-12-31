@@ -111,14 +111,6 @@ export class TableReader {
     return this.#list(key, isNonEmptyString, "must be a non-empty string");
   }
 
-  /** A list of names. */
-  ids(key: string): string[] | undefined {
-    const ids = this.strings(key);
-    const invalid = (ids ?? []).flatMap((id, index) => (isSafeId(id) ? [] : [index]));
-    for (const index of invalid) this.report(key, SAFE_ID_RULE, index);
-    return invalid.length === 0 ? ids : undefined;
-  }
-
   /** A program and its arguments. Arguments may be empty strings; the program may not. */
   argv(key: string): string[] | undefined {
     const argv = this.#list(key, (value) => typeof value === "string", "must be a string");

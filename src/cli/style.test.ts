@@ -111,6 +111,7 @@ describe("bench", () => {
   repo.setOrigin("main", git(repo.path, "rev-parse", "main"));
   const config = writeFiles(join(scratch, "config"), {
     "config.toml": `
+worktree_dir = "all_worktrees"
 [layouts.dev]
 tabs = [{ name = "edit", focus = true }]
 

@@ -11,8 +11,8 @@ import { type InventoryRepo, inspectWorktree, type RegisteredWorktree, type Work
 // Planning only reads, and finds every reason not to go on. Only runCommand changes a repo.
 
 export interface MutableRepo extends InventoryRepo {
-  /** Relative to the repo's root. */
-  worktree_dir: string;
+  /** Relative to the repo's root. Only planAdd needs it. */
+  worktree_dir?: string;
 }
 
 export interface AddRequest {
@@ -68,10 +68,15 @@ export async function planAdd(
   registered: readonly RegisteredWorktree[],
   { handle, branch, base: requestedBase, existing }: AddRequest,
 ): Promise<AddPlan> {
-  const { location, default_branch } = repo;
+  const { location, default_branch, worktree_dir } = repo;
   if (!location.bare) {
     throw new BenchError("GIT_ERROR", `${location.root} isn't a bare repo, and 'bench wt add' only works with bare repos.`, {
       hint: "In a normal clone, use 'git worktree add'.",
+    });
+  }
+  if (worktree_dir === undefined) {
+    throw new BenchError("CONFIG_ERROR", "bench doesn't know where to put worktrees for this repo: worktree_dir isn't set.", {
+      hint: "Set worktree_dir in your global config (for example, worktree_dir = \"worktrees\") or in the repo's .bench.toml.",
     });
   }
   if (!isSafeId(handle)) {
@@ -89,7 +94,7 @@ export async function planAdd(
   if (base?.startsWith("-")) throw new BenchError("USAGE_ERROR", `'${base}' isn't a valid base.`);
 
   const blockers: BenchError[] = [];
-  const path = join(worktreeParent(repo), handle);
+  const path = join(worktreeParent(location, worktree_dir), handle);
   const twin = registered.find((worktree) => worktree.path === path);
   if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) {
     blockers.push(new BenchError("WORKTREE_EXISTS", `${path} already exists.`, { hint: "Choose another name." }));
@@ -275,7 +280,7 @@ async function checkMerged(
 }
 
 /** The canonical directory for new worktrees. It must be inside the repo, also after following links. */
-function worktreeParent({ location, worktree_dir }: MutableRepo): string {
+function worktreeParent(location: RepoLocation, worktree_dir: string): string {
   const parent = canonicalPrefix(join(location.root, worktree_dir));
   if (isInside(location.root, parent)) return parent;
   throw new BenchError("CONFIG_ERROR", `worktree_dir '${worktree_dir}' leads out of ${location.root}, to ${parent}.`, {

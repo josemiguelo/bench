@@ -1,7 +1,7 @@
 import { HOOK_PHASES, type MemberConfig, type RepoSettings } from "./schema.ts";
 
 /** Fields that one layer replaces as a whole. Hooks are replaced phase by phase. */
-const FIELDS = ["default_branch", "protected_refs", "worktree_dir", "layout", "review_command", "depends_on"] as const;
+const FIELDS = ["default_branch", "protected_refs", "worktree_dir", "layout"] as const;
 
 /** The file behind each setting, keyed by field or by phase, such as `hooks.post_add`. */
 export type Origins = Record<string, string>;

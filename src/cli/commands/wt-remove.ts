@@ -34,7 +34,7 @@ export const wtRemove = defineCommand({
     if (flags["force-branch"] && !flags["delete-branch"]) {
       throw new BenchError("USAGE_ERROR", "'--force-branch' only works together with '--delete-branch'.");
     }
-    const target = await openTarget(input);
+    const target = await openTarget(input, { requireHomes: true });
     const { workspace, location, repo } = target;
     const { git } = workspace;
     const request = {
