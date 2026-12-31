@@ -232,6 +232,7 @@ export async function planClose(mux: MuxConnector, { id, name, expectCwd, if_ope
     if (if_open) return undefined;
     throw notFound(mux, id ?? name!);
   }
+  checkLocal(space);
   checkNotManaged(space, managed, "The space");
   if (expectCwd !== undefined) checkCwd(space, expectCwd);
   return space;
@@ -318,11 +319,11 @@ function duplicateTabs(space: MuxSpace, name: string, tabs: readonly MuxTab[], h
   return new BenchError("MUX_CONFLICT", `The space '${space.name ?? space.id}' has ${tabs.length} tabs named '${name}': ${ids}.`, { hint });
 }
 
-/** Paths and commands are for this computer, so bench leaves the tabs of other machines alone. */
+/** Paths and commands are for this computer, so bench leaves the spaces of other machines alone. */
 function checkLocal({ id, name, machine }: MuxSpace): void {
   if (machine === undefined) return;
   throw new BenchError("MUX_CONFLICT", `The space '${name ?? id}' is on another machine, ${machine}.`, {
-    hint: "bench only opens and closes tabs in spaces on this computer.",
+    hint: "bench only opens and closes spaces and tabs on this computer.",
   });
 }
 

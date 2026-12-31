@@ -150,6 +150,16 @@ describe("closeSpace", () => {
     for (const request of [{}, { id: "sp1", name: "app" }]) await expect(close(request)).rejects.toMatchObject({ code: "USAGE_ERROR" });
   });
 
+  test("refuses a space on another machine, with or without a directory to expect", async () => {
+    mux.spaces = [space("sp1", "work", cwd, { machine: "vps" })];
+    for (const request of [{ id: "sp1" }, { name: "work" }, { id: "sp1", expectCwd: cwd }, { name: "work", expectCwd: cwd }]) {
+      for (const if_open of [false, true]) {
+        await expect(close({ ...request, if_open })).rejects.toMatchObject({ code: "MUX_CONFLICT", message: expect.stringContaining("vps") });
+      }
+    }
+    expect(mux.changes).toEqual([]);
+  });
+
   test("--if-open only accepts that the space isn't there", async () => {
     await expect(close({ name: "nope" })).rejects.toMatchObject({ code: "MUX_NOT_FOUND" });
     expect(await close({ name: "nope", if_open: true })).toEqual({ closed: false, reason: "not_open" });

@@ -116,7 +116,9 @@ Closing a space ends its terminals and everything in them. It never removes the 
 
 Mixing the two forms is a `USAGE_ERROR`. Both refuse the space of a home session with `MANAGED_SESSION`; [close that](#close-a-session) with `--in`. If bench can't read a session file, it can't tell whose space it is, and stops with `STATE_ERROR`.
 
-`--if-open` accepts that there is no such space. It never hides other problems: the multiplexer doesn't answer, two spaces have the name, or the directory is another one.
+`--if-open` accepts that there is no such space. It never hides other problems: the multiplexer doesn't answer, two spaces have the name, the directory is another one, or the space is on another machine.
+
+bench never closes a space on another machine, also not by its id. That is a `MUX_CONFLICT`.
 
 To clean up a worktree completely, close its space first, from a terminal outside it:
 
@@ -264,7 +266,7 @@ What bench relies on:
 - **Creating never moves the focus.** bench shows the right tab once all of them are there.
 - **`argv` runs directly.** Never join it into a shell line. If the multiplexer only takes a shell line, quote each argument.
 - **`cwd` is where the space was opened**, not where its terminal is now. Leave it out when you can't tell. bench then refuses to reuse the space.
-- **`machine` is set for a space on another computer.** bench never reuses those, or opens or closes tabs in them.
+- **`machine` is set for a space on another computer.** bench never reuses or closes those, or opens or closes tabs in them.
 - **Everything about the multiplexer stays in its connector**: programs, environment variables, and hints. A test checks this for `herdr`. Extend it for yours.
 
 For tmux, for example, a space could be a session and a tab a window.

@@ -1983,6 +1983,22 @@ ${extra}`,
     expect((await close("--name", "work")).error.code).toBe("MUX_NOT_FOUND");
   });
 
+  test("close refuses a space on another machine", async () => {
+    const { repo, fake, call } = setUp();
+    fake.spaces = [{ id: "far", name: "work", folder: repo.path, machine: "vps", tabs: [{ id: "t1", name: "logs" }] }];
+    const refusal = { code: "MUX_CONFLICT", message: expect.stringContaining("vps") };
+    for (const target of [["--id", "far"], ["--name", "work"], ["--id", "far", "--expect-cwd", repo.path]]) {
+      for (const extra of [[], ["--if-open"]]) {
+        expect(await call(repo.path, "session", "close", ...target, ...extra)).toMatchObject({ exitCode: 1, error: refusal });
+        expect(await call(repo.path, "session", "close", ...target, ...extra, "--plan")).toMatchObject({
+          exitCode: 0,
+          data: { action: "unknown", space: null, can_proceed: false, blockers: [refusal] },
+        });
+      }
+    }
+    expect(fake.changes).toEqual([]);
+  });
+
   test("open-tab and close-tab refuse twins and other machines", async () => {
     const { repo, fake, call } = setUp();
     const twins = [{ id: "t1", name: "logs" }, { id: "t2", name: "logs" }];
