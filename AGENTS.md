@@ -51,6 +51,7 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/sessions/resolve.ts` | Which session a command is about |
 | `src/sessions/lifecycle.ts` | Opening, closing, and observing home sessions |
 | `src/sessions/members.ts` | Adding repos to a session, and what became of their worktrees |
+| `src/sessions/repair.ts` | Bringing a session's file back in line with git and the multiplexer |
 | `src/core/env.ts` | The `Env` type, and dropping git's repo variables |
 | `src/core/files.ts` | Canonical paths, `~` expansion, and safe file reads |
 | `src/core/names.ts` | The rule for safe names |
@@ -80,11 +81,12 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - Commands that move branches turn off git settings that stash, squash, or move other branches. Git also overwrites ignored files silently, so check for them first.
 - `bench wt` is pure git. No `src/cli/commands/wt*.ts` file imports from `src/mux/` or a session file. A test checks it.
 - `src/sessions/` combines repos and the multiplexer. It never imports from `src/cli/`, and nothing in `src/mux/` or `src/repos/` imports from it. A test checks it.
-- Only `session add-repo` changes a repo, with the same code as `wt add`. Only home sessions (`open --home`, `add-repo`, `close --in`) keep a record. The other forms keep none, and refuse to close a session's space or its last tab.
+- Only `session add-repo` changes a repo, with the same code as `wt add`. Only home sessions (`open --home`, `add-repo`, `repair`, `close --in`) keep a record. The other forms keep none, and refuse to close a session's space or its last tab.
 - Closing a space can end bench itself, so save what has to be saved and release the lock first.
 - Session files change only under the session's lock, through `writeSession`. A file bench can't read is a `STATE_ERROR`: never skip it, and never overwrite it.
 - A new session is saved only once its space exists, so a multiplexer that fails leaves none behind.
 - `add-repo` takes the session's lock first, then the repo's, and saves the member before it runs hooks. Never the other way around.
+- `repair` changes nothing but the session's file. It never picks up a worktree by itself; only `add-repo --adopt` does. What it can't read, it keeps and reports.
 - Never guess a session from the current directory or branch. `src/sessions/resolve.ts` has the only rules.
 - Tests use `MockMux` for the rules, and `FakeHerdr` for the Herdr connector. `GIT_ENV` points at programs that don't exist, so no test reaches a real window.
 - `.bench.toml` of a bare repo comes from the worktree git has registered for the default branch, never from a guessed path.

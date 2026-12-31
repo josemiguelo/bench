@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import pkg from "../package.json" with { type: "json" };
 import { COMMANDS } from "./cli/commands/index.ts";
@@ -107,7 +107,7 @@ describe("help and version", () => {
     expect(COMMAND_GROUPS.map((group) => [group.name, Object.keys(group.commands)])).toEqual([
       ["config", ["show", "validate"]],
       ["wt", ["list", "show", "add", "merge", "remove"]],
-      ["session", ["list", "inspect", "open", "add-repo", "close", "open-tab", "close-tab"]],
+      ["session", ["list", "inspect", "open", "add-repo", "repair", "close", "open-tab", "close-tab"]],
     ]);
   });
 
@@ -213,7 +213,7 @@ describe("errors", () => {
   });
 
   test.each([
-    ...["handoff", "repair", "finish", "drop"].map((command) => ["session", command]),
+    ...["handoff", "finish", "drop"].map((command) => ["session", command]),
     ["agent"],
     ["agent", "swap"],
     ["agent", "permissions"],
@@ -2421,6 +2421,45 @@ tabs = [{ name = "agent", role = "agent" }]
   });
 });
 
+describe("session repair", () => {
+  test("asks the multiplexer about the space, unless --no-mux says not to", async () => {
+    const dir = join(scratch, "repair");
+    const home = createHome(join(dir, "hq"));
+    const config = writeConfig("repair-config", { "config.toml": `trusted_roots = ["${dir}"]\n[homes]\nhq = "${home.path}"\n` });
+    const fake = new FakeHerdr(join(dir, "herdr"));
+    const env = { ...ENV, ...fake.env, BENCH_MUX: "herdr", BENCH_CONFIG_DIR: config, BENCH_STATE_DIR: join(dir, "state") };
+    const callWith = async (more: Env, ...argv: string[]) => {
+      const { exitCode, stdout } = await runIn(scratch, { ...env, ...more }, "session", ...argv, "--json");
+      return { exitCode, ...JSON.parse(stdout) };
+    };
+    const repair = (...argv: string[]) => callWith({}, "repair", ...argv);
+    await callWith({}, "open", "foo", "--home", "hq");
+    const changes = fake.changes.length;
+
+    fake.spaces = [{ ...fake.spaces[0]!, name: "mine" }];
+    expect((await repair("hq/foo", "--plan")).data.fixes).toMatchObject([{ kind: "update_space_name", from: "hq/foo", to: "mine" }]);
+    // From inside the space, it finds the session itself.
+    expect((await callWith({ HC_TERMINAL_ID: "t1" }, "repair")).data).toMatchObject({ changed: true, session: { id: "hq/foo", space: { space_name: "mine" } } });
+    expect((await callWith({ HC_TERMINAL_ID: "t1" }, "repair", "--no-mux")).error.code).toBe("SESSION_NOT_FOUND");
+    expect((await callWith({ BENCH_SESSION_ID: "hq/foo" }, "repair", "--no-mux")).data.changed).toBe(false);
+
+    fake.fail({ ls: { stderr: "no window" } });
+    expect(await repair("hq/foo", "--plan")).toMatchObject({ exitCode: 0, data: { fixes: [], can_proceed: false, blockers: [{ code: "MUX_ERROR" }] } });
+    expect(await repair("hq/foo")).toMatchObject({ exitCode: 1, error: { code: "MUX_ERROR", hint: expect.stringContaining("--no-mux") } });
+    expect((await callWith({ BENCH_MUX: undefined }, "repair", "hq/foo")).error.code).toBe("MUX_NOT_CONFIGURED");
+    // Offline, it doesn't even read the config.
+    expect(await callWith({ BENCH_MUX: undefined, BENCH_CONFIG_DIR: INVALID }, "repair", "hq/foo", "--no-mux")).toMatchObject({ exitCode: 0, data: { changed: false } });
+    fake.fail({});
+
+    fake.spaces = [];
+    expect((await repair("hq/foo", "--mux", "herdr")).data).toMatchObject({ applied: [{ kind: "clear_space", reason: "space_closed" }], session: { space: null } });
+    expect(fake.changes).toHaveLength(changes);
+    expect(await repair("hq/foo", "--no-mux", "--mux", "herdr")).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    expect(await repair("foo")).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    expect((await repair("hq/gone")).error.code).toBe("SESSION_NOT_FOUND");
+  });
+});
+
 describe("session add-repo", () => {
   let count = 0;
   /** A trusted home `hq` with the member `app`, and a session `hq/fix`. */
@@ -2459,6 +2498,7 @@ describe("session add-repo", () => {
       session: { id: "hq/fix", home: "hq", topic: "fix" },
       repo: expect.objectContaining({ name: "app", path: app.path }),
       member: { id: "app", self: false },
+      adopt: false,
       worktree: { handle: "fix", path, branch: "fix", existing: false, base: "main", base_oid },
       commands: [["git", "-C", app.path, "worktree", "add", "--no-track", "-b", "fix", path, "main"]],
       hooks: [],
@@ -2666,6 +2706,120 @@ describe("session add-repo", () => {
     expect(existsSync(path)).toBe(false);
   });
 
+  test("--adopt attaches a worktree that is there, and changes nothing in it", async () => {
+    // Neither a worktree_dir nor trusted hooks are needed.
+    const { app, home, add, saved, text, path } = await setUp({ bench: hook("exit 3"), trust: false, global: "" });
+    expect((await add("app", "--adopt")).error.code).toBe("WORKTREE_NOT_FOUND");
+    app.add("fix", "main");
+    writeFiles(path, { "new.txt": "" });
+    const before = snapshot(app.path);
+    const planned = await add("app", "--adopt", "--plan");
+    expect(planned.data).toMatchObject({
+      adopt: true,
+      worktree: { handle: "fix", path, branch: "fix", existing: true, base: null, base_oid: null },
+      ...{ commands: [], hooks: [], can_proceed: true, blockers: [] },
+    });
+    expect(await text("add-repo", "app", "--adopt", "--in", "hq/fix", "--plan")).toContain("Plan: adopt a worktree and add 'app'");
+    expect(saved().members).toEqual([]);
+
+    const adopted = await add("app", "--adopt");
+    const member = {
+      ...{ id: "app", self: false, repo_path: app.path, handle: "fix", worktree_path: path, branch: "fix" },
+      ...{ base: null, base_oid: null, created: false, added_at: expect.any(String) },
+    };
+    expect(adopted).toMatchObject({ ok: true, data: { member, worktree: { status: "dirty" }, hooks: [] } });
+    expect(saved().members).toEqual([member]);
+    expect(snapshot(app.path)).toEqual(before);
+    expect((await add("app", "--adopt")).error.code).toBe("WORKTREE_EXISTS");
+
+    home.add("work", "main");
+    expect((await add("--self", "--adopt", "--branch", "work")).data.member).toMatchObject({ id: "hq", self: true, handle: "work", created: false });
+  });
+
+  test("--adopt finds one worktree, or asks for --branch", async () => {
+    const { app, add } = await setUp();
+    git(app.path, "worktree", "add", "--quiet", "-b", "one", app.worktree("fix"), "main");
+    git(app.path, "worktree", "add", "--quiet", "-b", "fix", app.worktree("two"), "main");
+    expect((await add("app", "--adopt")).error).toMatchObject({ code: "AMBIGUOUS_WORKTREE", message: expect.stringContaining(app.worktree("two")) });
+    expect((await add("app", "--adopt", "--branch", "one", "--plan")).data.worktree.handle).toBe("fix");
+    expect((await add("app", "--adopt", "--branch", "two")).error.code).toBe("WORKTREE_NOT_FOUND");
+    expect((await add("app", "--adopt", "--branch", "fix")).data.member).toMatchObject({ handle: "two", branch: "fix" });
+  });
+
+  test("--adopt refuses what can't belong to a session", async () => {
+    const { app, home, call, add, saved, path } = await setUp({ member: 'protected_refs = ["release"]\n' });
+    const refused = async (code: string, text: string, ...argv: string[]) => {
+      const blocker = { code, message: expect.stringContaining(text) };
+      expect(await add(...argv, "--adopt")).toMatchObject({ exitCode: 1, error: blocker });
+      expect(await add(...argv, "--adopt", "--plan")).toMatchObject({ exitCode: 0, data: { can_proceed: false, blockers: [blocker] } });
+    };
+    app.add("release", "main");
+    await refused("PROTECTED_REF", "'main'", "app", "--branch", "main");
+    await refused("PROTECTED_REF", "'release'", "app", "--branch", "release");
+    await refused("PROTECTED_REF", home.worktree("main"), "--self", "--branch", "main");
+    app.add("fix", "main");
+    git(path, "checkout", "--quiet", "--detach");
+    await refused("BRANCH_NOT_FOUND", "no branch", "app");
+    git(path, "switch", "--quiet", "fix");
+    renameSync(path, `${path}-moved`);
+    await refused("WORKTREE_NOT_FOUND", "missing", "app");
+    renameSync(`${path}-moved`, path);
+
+    await call("open", "other", "--home", "hq", "--no-mux-space");
+    expect((await call("add-repo", "app", "--adopt", "--branch", "fix", "--in", "hq/other")).ok).toBe(true);
+    await refused("WORKTREE_EXISTS", "'hq/other'", "app");
+    for (const argv of [["--base", "main"], ["--existing"], ["--track"], ["--skip-hooks"]]) {
+      expect(await add("app", "--adopt", ...argv)).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR", message: expect.stringContaining(argv[0]!) } });
+    }
+    expect(saved().members).toEqual([]);
+  });
+
+  test("--adopt refuses the main working tree of a normal clone, on any branch", async () => {
+    const { dir, config, add, saved } = await setUp();
+    const clone = join(dir, "clone");
+    git(dir, "clone", "--quiet", "--branch", "main", join(dir, "app"), clone);
+    git(clone, "switch", "--quiet", "-c", "fix");
+    writeFiles(config, { "config.local.toml": `[home_extensions.hq.members.clone]\npath = "${clone}"\n[repos.clone]\npath = "${clone}"\ndefault_branch = "main"\n` });
+    const blocker = { code: "PROTECTED_REF", message: expect.stringContaining(`${clone} is the repo itself`) };
+    expect(await add("clone", "--adopt")).toMatchObject({ exitCode: 1, error: blocker });
+    expect((await add("clone", "--adopt", "--branch", "fix", "--plan")).data).toMatchObject({ can_proceed: false, blockers: [blocker] });
+    expect(saved().members).toEqual([]);
+
+    const linked = join(dir, "linked");
+    git(clone, "worktree", "add", "--quiet", "-b", "side", linked);
+    expect((await add("clone", "--adopt", "--branch", "side")).data.member).toMatchObject({ worktree_path: linked, created: false });
+  });
+
+  test("repair drops a removed worktree, and --adopt takes up a lost one", async () => {
+    const { app, env, add, call, saved, text, path } = await setUp();
+    await add("app");
+    expect(await text("repair", "hq/fix")).toBe("✔ Nothing to repair in session 'hq/fix'\n");
+    expect((await runIn(scratch, env, "wt", "remove", "fix", "--repo", app.path)).exitCode).toBe(0);
+    const session = saved();
+    const planned = await call("repair", "hq/fix", "--plan");
+    expect(planned.data).toEqual({
+      plan: true,
+      session: { id: "hq/fix", home: "hq", topic: "fix" },
+      state_path: expect.stringContaining("fix."),
+      fixes: [{ kind: "remove_member", id: "app", worktree_path: path, message: expect.any(String) }],
+      manual_issues: [],
+      can_proceed: true,
+      blockers: [],
+    });
+    expect(saved()).toEqual(session);
+    const repaired = await call("repair", "hq/fix");
+    expect(repaired).toMatchObject({ exitCode: 0, data: { changed: true, applied: planned.data.fixes, manual_issues: [], session: { members: [] } } });
+    expect(repaired.data.session).not.toHaveProperty("version");
+    expect((await call("repair", "hq/fix")).data).toMatchObject({ changed: false, applied: [] });
+
+    git(app.path, "worktree", "add", "--quiet", path, "fix");
+    expect((await call("repair", "hq/fix")).data).toMatchObject({ changed: false, session: { members: [] } });
+    expect((await add("app", "--adopt")).ok).toBe(true);
+    git(path, "checkout", "--quiet", "--detach");
+    const stuck = await runIn(scratch, env, "session", "repair", "hq/fix");
+    expect(stuck).toMatchObject({ exitCode: 0, stdout: expect.stringContaining("✖ bench can't repair session 'hq/fix' by itself\n  for you to fix:\n") });
+  });
+
   test("two members at once never lose each other", async () => {
     const { add, saved } = await setUp();
     const results = await Promise.all([add("app"), add("--self")]);
@@ -2680,7 +2834,7 @@ describe("smoke", () => {
   test.each([
     [["--version", "--json"], 0, { ok: true, data: { version: pkg.version } }],
     [["--bogus", "--json"], 2, { ok: false, error: { code: "UNKNOWN_FLAG" } }],
-    [["session", "repair", "--json"], 2, { ok: false, error: { code: "UNKNOWN_COMMAND" } }],
+    [["session", "handoff", "--json"], 2, { ok: false, error: { code: "UNKNOWN_COMMAND" } }],
     [["config", "show", "--config-dir", VALID, "--json"], 0, { ok: true, data: { homes: [{ id: "hq" }] } }],
     [["config", "validate", "--config-dir", VALID, "--json"], 0, { ok: true, data: { valid: true } }],
     [["config", "validate", "--config-dir", INVALID, "--json"], 1, { ok: false, error: { code: "CONFIG_ERROR" } }],

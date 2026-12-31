@@ -2,6 +2,7 @@ import { attempt, BenchError } from "../../core/errors.ts";
 import { resolveStateDir } from "../../core/lock.ts";
 import { isSafeId, SAFE_ID_RULE } from "../../core/names.ts";
 import { createGit } from "../../git/exec.ts";
+import type { HookPlan } from "../../repos/hooks.ts";
 import type { ManagedSpaces } from "../../mux/spaces.ts";
 import type { MuxConnector, MuxSpace } from "../../mux/types.ts";
 import {
@@ -22,6 +23,7 @@ import {
 } from "../../sessions/lifecycle.ts";
 import { readSessionId, requireSession, resolveSession, type ResolvedSession } from "../../sessions/resolve.ts";
 import { listSessions, requireSessions, sessionPath } from "../../sessions/store.ts";
+import { applyRepair, type ManualIssue, planRepair, type RepairFix } from "../../sessions/repair.ts";
 import { type AddedMember, addMember, type MemberPlan, type MemberRequest, type MemberState, type MemberTarget, openMember, planMember, readMemberStates } from "../../sessions/members.ts";
 import { type PublicSession, type SessionMember, type SessionRecord, toPublicSession } from "../../sessions/types.ts";
 import type { FlagValues } from "../args.ts";
@@ -364,6 +366,7 @@ export const sessionAddRepo = defineCommand({
     ...ADD_FLAGS,
     branch: { ...ADD_FLAGS.branch, summary: "Branch to create or check out (default: the topic)" },
     base: { ...ADD_FLAGS.base, summary: "Start the new branch here (default: the member's base_branch, then the default branch)" },
+    adopt: { type: "boolean", summary: "Attach an existing worktree of this repo instead of creating a new one" },
     "skip-hooks": CHANGE_FLAGS["skip-hooks"],
     plan: CHANGE_FLAGS.plan,
     ...MUX_FLAGS,
@@ -376,16 +379,21 @@ export const sessionAddRepo = defineCommand({
     if (!flags.self && args.member === undefined) {
       throw new BenchError("USAGE_ERROR", "bench needs a member to add.", { hint: "Name a member of the home, or pass '--self' for the home repo itself." });
     }
+    if (flags.adopt) {
+      for (const name of ["base", "existing", "track", "skip-hooks"] as const) {
+        if (flags[name] !== undefined && flags[name] !== false) throw exclusive("--adopt", `'--${name}'`);
+      }
+    }
     checkAddFlags(flags);
     const workspace = await openWorkspace(input);
     const stateDir = resolveStateDir(env, cwd);
     const { record } = await resolveSession({ stateDir, env, explicit: flags.in, connect: () => configuredMux(input) });
-    const { branch, base, existing, track } = flags;
-    const request: MemberRequest = { member: args.member, branch, base, existing, track, skip_hooks: flags["skip-hooks"] };
+    const { branch, base, existing, track, adopt } = flags;
+    const request: MemberRequest = { member: args.member, branch, base, existing, track, skip_hooks: flags["skip-hooks"], adopt };
     const target = await openMember({ workspace, homes: workspace.homes, stateDir }, record, request);
     const warnings = [...homeWarnings(workspace.homes), ...target.repo.warnings];
 
-    if (flags.plan) return { ...describeMemberPlan(style, target, await planMember(record, target, request)), warnings: withoutRepeats(warnings) };
+    if (flags.plan) return { ...describeMemberPlan(style, target, await planMember(stateDir, record, target, request)), warnings: withoutRepeats(warnings) };
     const added = await addMember(stateDir, target, request, env);
     return {
       data: {
@@ -403,25 +411,102 @@ export const sessionAddRepo = defineCommand({
   },
 });
 
-function describeMemberPlan(style: Style, { session, repo, id, self }: MemberTarget, { plan, hooks, blockers }: MemberPlan): CommandResult {
-  const { blockers: _, command, ...worktree } = plan;
+function describeMemberPlan(style: Style, { session, repo, id, self }: MemberTarget, plan: MemberPlan): CommandResult {
+  const { blockers } = plan;
+  const shared = { plan: true, session, repo: summarize(repo), member: { id, self }, adopt: plan.adopt };
+  const title = (verb: string) => `${style.section("Plan:")} ${verb} '${style.accent(id)}' to session '${style.accent(session.id)}'`;
+  if (plan.adopt) {
+    const { handle, path, branch } = plan.found;
+    const hooks: HookPlan = { phase: "post_add", skipped: false, hooks: [], blockers: [] };
+    const worktree = { handle, path, branch, existing: true, base: null, base_oid: null };
+    return {
+      data: { ...shared, worktree, commands: [], ...describeChange([hooks], blockers) },
+      human: formatBlock(style, title("adopt a worktree and add"), [
+        ["repo", repo.path],
+        ["path", path],
+        ["branch", branch === null ? style.warn("none, detached") : style.accent(branch)],
+        ["commands", style.dim("none, the worktree stays as it is")],
+        ...planFields(style, [hooks], blockers),
+      ]),
+    };
+  }
+  const { hooks } = plan.prepared;
+  const { blockers: _, command, ...worktree } = plan.prepared.plan;
   return {
-    data: { plan: true, session, repo: summarize(repo), member: { id, self }, worktree, commands: [command], ...describeChange([hooks], blockers) },
-    human: formatBlock(style, `${style.section("Plan:")} add '${style.accent(id)}' to session '${style.accent(session.id)}'`, [
-      ["repo", repo.path],
-      ...addPlanFields(style, plan),
-      ...planFields(style, [hooks], blockers),
-    ]),
+    data: { ...shared, worktree, commands: [command], ...describeChange([hooks], blockers) },
+    human: formatBlock(style, title("add"), [["repo", repo.path], ...addPlanFields(style, plan.prepared.plan), ...planFields(style, [hooks], blockers)]),
   };
 }
 
 function describeAdded(style: Style, { record, member, hooks }: AddedMember): string {
-  const { id, worktree_path, branch, base } = member;
-  return formatBlock(style, formatOutcome(style, true, `Added '${style.accent(id)}' to session '${style.accent(record.id)}'`), [
+  const { id, worktree_path, branch, base, created } = member;
+  const what = created ? `Added '${style.accent(id)}'` : `Adopted a worktree of '${style.accent(id)}'`;
+  return formatBlock(style, formatOutcome(style, true, `${what} ${created ? "to" : "for"} session '${style.accent(record.id)}'`), [
     ["path", worktree_path],
     ["branch", style.accent(branch) + (base === null ? "" : ` ${style.dim(`(new, from ${base})`)}`)],
     ...resultField(style, "post_add", hooks),
   ]);
+}
+
+export const sessionRepair = defineCommand({
+  flags: {
+    "no-mux": { type: "boolean", summary: "Leave the saved space alone, and don't ask the multiplexer" },
+    ...MUX_FLAGS,
+    plan: CHANGE_FLAGS.plan,
+    ...CONFIG_FLAGS,
+  },
+  args: [{ name: "home/topic", required: false }],
+  async run(input): Promise<CommandResult> {
+    const { flags, args, env, cwd, style } = input;
+    if (flags["no-mux"] && flags.mux !== undefined) throw exclusive("--no-mux", "'--mux'");
+    const stateDir = resolveStateDir(env, cwd);
+    const { record } = await resolveSession({
+      stateDir,
+      env,
+      explicit: args["home/topic"],
+      connect: () => (flags["no-mux"] ? undefined : configuredMux(input)),
+    });
+    const context = { stateDir, git: createGit(env), connect: flags["no-mux"] ? null : () => chooseMux(input, openGlobalConfig(input)) };
+    const { id, home, topic } = record;
+    const state_path = sessionPath(stateDir, record);
+    const label = `session '${style.accent(id)}'`;
+
+    if (flags.plan) {
+      const { fixes, manual_issues, blockers } = await planRepair(context, record);
+      return {
+        data: { plan: true, session: { id, home, topic }, state_path, fixes, manual_issues, ...describeBlockers(blockers) },
+        human: formatBlock(style, `${style.section("Plan:")} repair ${label}`, [
+          ["fixes", fixes.map((fix) => formatFix(style, fix))],
+          ...issueFields(style, manual_issues),
+          ...planFields(style, [], blockers),
+        ]),
+      };
+    }
+    const { record: saved, ...result } = await applyRepair(context, { id, home, topic });
+    const { changed, applied, manual_issues } = result;
+    const title = changed ? `Repaired ${label}` : manual_issues.length === 0 ? `Nothing to repair in ${label}` : `bench can't repair ${label} by itself`;
+    const outcome = formatOutcome(style, changed || manual_issues.length === 0, title);
+    const fields: Field[] = [...(changed ? ([["fixed", applied.map((fix) => formatFix(style, fix))]] satisfies Field[]) : []), ...issueFields(style, manual_issues)];
+    return {
+      data: { ...result, session: toPublicSession(saved), state_path },
+      human: fields.length === 0 ? outcome : formatBlock(style, outcome, fields),
+    };
+  },
+});
+
+function formatFix(style: Style, fix: RepairFix): string {
+  const change = {
+    clear_space: "forget the space",
+    update_space_name: "save the new name",
+    remove_member: "forget the repo",
+    update_member_branch: "save the new branch",
+  }[fix.kind];
+  return `${fix.message} ${style.dim(`(${change})`)}`;
+}
+
+function issueFields(style: Style, issues: readonly ManualIssue[]): Field[] {
+  if (issues.length === 0) return [];
+  return [["for you to fix", issues.flatMap(({ message, hint }) => [style.warn(message), `  ${style.dim(hint)}`])]];
 }
 
 /** `other` is a quoted flag, or something else in words. */

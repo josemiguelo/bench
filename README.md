@@ -19,7 +19,7 @@ bench is a CLI for your git worktrees, terminal sessions, and coding agents. It 
 | --- | --- |
 | `bench config` | `show`, `validate` |
 | `bench wt` | `list`, `show`, `add`, `merge`, `remove` |
-| `bench session` | `list`, `inspect`, `open`, `add-repo`, `close`, `open-tab`, `close-tab` |
+| `bench session` | `list`, `inspect`, `open`, `add-repo`, `repair`, `close`, `open-tab`, `close-tab` |
 
 Run `bench --help` or `bench <group> --help` for details.
 

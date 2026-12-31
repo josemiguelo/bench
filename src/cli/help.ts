@@ -60,6 +60,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       inspect: "Show one saved session",
       open: "Open a worktree, a directory, or a session of a home",
       "add-repo": "Add a repo's worktree to a session",
+      repair: "Reconcile a session's saved state with git and the multiplexer",
       close: "Close a space, and keep its worktree or session",
       "open-tab": "Open a tab in a space",
       "close-tab": "Close a tab",

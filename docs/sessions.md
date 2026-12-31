@@ -201,17 +201,35 @@ bench session add-repo --self --in hq/search   # the home repo itself
 | `--existing` | Checks out a branch that exists. Not with `--base` or `--track` |
 | `--track` | Makes the new branch track its base |
 | `--skip-hooks` | Runs no `post_add` hooks |
+| `--adopt` | [Attaches a worktree](#adopt-a-worktree) that is there already |
 
 - A session has each repo once. A second time is a `WORKTREE_EXISTS`.
 - You have to [trust](config.md#trust) the home. The member's own hooks need trust in the member.
 - bench saves the worktree in the session before it runs the hooks. If one fails, the worktree stays, and so does its place in the session.
 - It opens no tab. For one, run `bench session open-tab --space <space> --name app --cwd <worktree>`.
 
-`bench wt remove` removes such a worktree like any other. The session then shows it as missing.
+`bench wt remove` removes such a worktree like any other. The session then shows it as missing, until you [repair](#repair-a-session) it.
+
+#### Adopt a worktree
+
+```sh
+bench session add-repo app --adopt --in hq/search
+bench session add-repo app --adopt --branch old-search --in hq/search
+```
+
+With `--adopt`, bench saves an existing worktree in the session. It creates nothing, runs no hooks, and doesn't touch the worktree. So `--adopt` doesn't mix with `--base`, `--existing`, `--track`, or `--skip-hooks`.
+
+Without `--branch`, it takes the worktree with the topic as its directory name or branch. Two of them are an `AMBIGUOUS_WORKTREE`.
+
+The worktree has to exist and have a branch checked out. bench refuses:
+
+- A worktree on the default or a protected branch, and the checkout the home's sessions read (`PROTECTED_REF`)
+- The main working tree of a normal clone, on any branch (`PROTECTED_REF`)
+- A worktree that belongs to another session (`WORKTREE_EXISTS`)
 
 ### Which session
 
-`inspect` and `add-repo` take the first match:
+`inspect`, `add-repo`, and `repair` take the first match:
 
 1. The session you name, for `add-repo` with `--in`
 2. `BENCH_SESSION_ID`, if you set it. If it isn't `<home>/<topic>`, that is a `USAGE_ERROR`. If there is no such session, `SESSION_NOT_FOUND`
@@ -237,6 +255,34 @@ Both take `--live`, to ask the multiplexer too:
 
 A session file bench can't read is reported and makes `list` exit 1. The other sessions are still listed.
 
+### Repair a session
+
+```sh
+bench session repair hq/search --plan
+bench session repair hq/search
+bench session repair hq/search --no-mux   # only the repos
+```
+
+When you close a space, remove a worktree, or switch branches without bench, the saved session falls behind. `repair` compares it with git and your multiplexer, and corrects what it saved. It only changes the session's own file. It never changes a repo, closes a space, or picks up a worktree it finds; [`--adopt`](#adopt-a-worktree) does that.
+
+| What it finds | What it does |
+| --- | --- |
+| The space is closed | Forgets the space |
+| The space is on another directory or machine | Forgets the space, which stays open |
+| The space has another name | Saves the new name |
+| A worktree is gone, from the disk and from git | Forgets the repo |
+| A worktree is on another branch | Saves the new branch |
+
+The rest is yours to fix. bench reports it, keeps what it saved, and still exits 0:
+
+- The space has no name.
+- bench can't read a repo.
+- A worktree's directory is missing, but git still lists it. Or the directory is there, but git doesn't know it.
+- A worktree has no branch checked out.
+- The checkout the home's sessions read is missing or on another branch.
+
+If the session has a space and bench can't ask its multiplexer, `repair` changes nothing. `--no-mux` leaves the space alone and repairs the rest. It needs no multiplexer and no config.
+
 ### Close a session
 
 `bench session close --in <home>/<topic>` closes the space and everything in it. The session stays, and so do all worktrees. `--in` doesn't mix with a worktree, `--repo`, `--id`, `--name`, or `--expect-cwd`.
@@ -258,7 +304,7 @@ bench replaces a session file in one step, and never changes one it can't read: 
 
 ## Plans
 
-Every command here that opens, adds, or closes something takes `--plan`. For `add-repo`, it shows the git command and hooks. For the others, it names the multiplexer, and only asks it for its list of spaces. When it isn't running, that is a blocker. `open` still shows you the space, layout, and tabs.
+Every command here that opens, adds, repairs, or closes something takes `--plan`. For `add-repo`, it shows the git command and hooks, and for `repair` the fixes. For the others, it names the multiplexer, and only asks it for its list of spaces. When it isn't running, that is a blocker. `open` still shows you the space, layout, and tabs.
 
 ## Connectors
 

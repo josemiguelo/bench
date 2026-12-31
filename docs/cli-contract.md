@@ -111,7 +111,9 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 | `session list` | `sessions[]` (a session with `state_path`), `unreadable[]` (`path`, `error`). With `--live` also `mux`, `untracked_spaces[]` (`id`, `name`, `cwd`, `machine`) or null when unknown, and the space status in each session |
 | `session inspect` | `session`, `source` (`argument`, `BENCH_SESSION_ID`, or `terminal`), `state_path`, `reading`, `member_states[]`. With `--live` also `mux` and the space status |
 | `session add-repo` | `session` as it is saved now, `state_path`, `repo`, `member` (a member), `worktree`, `hooks[]` (results) |
-| `session add-repo --plan` | `plan` (always `true`), `session` (`id`, `home`, `topic`), `repo`, `member` (`id`, `self`), `worktree` as in `wt add --plan`, and the [plan fields](#plans) |
+| `session add-repo --plan` | `plan` (always `true`), `session` (`id`, `home`, `topic`), `repo`, `member` (`id`, `self`), `adopt`, `worktree` as in `wt add --plan`, and the [plan fields](#plans) |
+| `session repair` | `changed`, `applied[]` (fixes), `manual_issues[]`, `session` as it is saved now, `state_path` |
+| `session repair --plan` | `plan` (always `true`), `session` (`id`, `home`, `topic`), `state_path`, `fixes[]`, `manual_issues[]`, `can_proceed`, `blockers[]` |
 | `session open-tab` | `tab`: `mux`, `action` (`created` or `reused`), `space` (`id`, `name`), `id`, `name`, `cwd`, `argv` (null for a plain shell), `terminal` (null when reused or unknown), `selected` |
 | `session open-tab --plan` | `plan` (always `true`), `mux`, `action` (`create`, `reuse`, or `unknown`), `space` or null, `id` or null, the request, `can_proceed`, `blockers[]` |
 | `session close` | `mux`, `closed`, then `id` and `name`, or `reason`: `not_open` |
@@ -126,8 +128,10 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 - **An opened space** has `mux`, `action` (`created` or `reused`), `id`, `name`, `cwd`, `selected`, `tabs[]` (`id`, `name`), and `layout` (`name`, `source`, `agent`, each can be null). `agent` is null unless a tab has `role = "agent"`. A reused space can have other tabs than the layout.
 - **A planned space** has `mux`, `action` (`create`, `reuse`, or `unknown`), `id` or null, `name`, `cwd`, `select`, `layout`, `tabs[]` (`name`, `argv`, `role`: `agent` or null, `focus`), and `error` when the action is `unknown`. A tab's `argv` is null for a plain shell, and when it has a `role`. For a home session, `cwd` is null when bench can't tell the checkout. `layout` is null, with no tabs, when you don't trust the home.
 - **A session** has `id` (`<home>/<topic>`), `home`, `topic`, `home_repo` (`path`, `default_branch`, `reading_cwd`, `base_oid`), `space` (`mux`, `space_id`, `space_name`) or null, `members[]`, `created_at`, and `updated_at`. In a plan, the fields of `home_repo` that bench can't tell are null.
-- **A member** has `id`, `self` (whether it is the home repo itself), `repo_path`, `handle`, `worktree_path`, `branch`, `base` and `base_oid` (both null for a branch that existed), `created` (whether bench created the worktree), and `added_at`.
+- **A member** has `id`, `self` (whether it is the home repo itself), `repo_path`, `handle`, `worktree_path`, `branch`, `base` and `base_oid` (both null for a branch that existed), `created` (whether bench created the worktree; false with `--adopt`), and `added_at`.
 - **`member_states[]`** has each member's worktree as it is now: `id`, `exists`, `branch` or null, `head_oid` or null, `status`: `clean`, `dirty`, or `unknown`, with `status_reason`.
+- **A fix** has `kind`, `message`, and: for `clear_space` a `reason`: `space_closed` or `space_mismatch`; for `update_space_name` `from` and `to`; for `remove_member` `id` and `worktree_path`; for `update_member_branch` `id`, `from`, and `to`.
+- **A manual issue** has `kind`, `message`, `hint`, and the `id` of the member it is about. `kind` is `space_unnamed`, `home_unreadable`, `home_checkout_missing`, `home_checkout_branch`, `member_unreadable`, `member_unregistered`, `member_missing`, or `member_detached`. These don't change the exit code.
 - **The space status** is `space_status`: `open`, `closed`, or `unknown`, with `space_status_reason`. A multiplexer that doesn't answer is a warning.
 - **`reading`** is the home's checkout now: `path`, `branch` or null, `head_oid` or null, `base_oid`, and `moved`: true, false, or null with a `reason`.
 
@@ -202,12 +206,12 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `LOCKED` | 1 | Another bench command is changing this repo or session, or left its lock behind |
 | `HOOK_FAILED` | 1 | A hook with `fail_closed` failed, or a hook needs a value bench doesn't have |
 | `UNTRUSTED_HOOK` | 1 | The repo's `.bench.toml` sets hooks, and the repo isn't in `trusted_roots` |
-| `PROTECTED_REF` | 1 | The worktree to remove has the default or a protected branch, or is the repo itself. Or the branch to rebase is protected. Or a session's topic has the name of a protected branch |
+| `PROTECTED_REF` | 1 | The worktree to remove has the default or a protected branch, or is the repo itself. Or the branch to rebase is protected. Or a session's topic has the name of a protected branch, or the worktree to adopt has one, is the repo itself, or is the checkout the home's sessions read |
 | `DIRTY_WORKTREE` | 1 | The worktree has changes, or bench can't tell. For a session, that is the home's checkout |
 | `UNMERGED_BRANCH` | 1 | The branch isn't merged into the default branch, git would refuse to delete it, or bench can't tell |
-| `WORKTREE_EXISTS` | 1 | The path is taken, the branch is already checked out, or the session already has this repo |
+| `WORKTREE_EXISTS` | 1 | The path is taken, the branch is already checked out, the session already has this repo, or another session has the worktree |
 | `BRANCH_EXISTS` | 1 | The new branch already exists |
-| `BRANCH_NOT_FOUND` | 1 | The branch, base, or merge target doesn't exist |
+| `BRANCH_NOT_FOUND` | 1 | The branch, base, or merge target doesn't exist, or the worktree to adopt has no branch checked out |
 | `DIRTY_TARGET` | 1 | The merge target has staged changes, has files the merge would touch, is being rebased or bisected, or bench can't tell |
 | `NOT_FAST_FORWARD` | 1 | The target has commits the branch doesn't have, and the strategy is `ff-only`. Or the target moved while bench was working |
 | `MERGE_CONFLICT` | 1 | The rebase stopped, usually on a conflict. bench undid it |

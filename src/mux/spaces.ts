@@ -112,6 +112,12 @@ export async function findOwnedSpace(mux: MuxConnector, owned: OwnedSpace): Prom
   return space;
 }
 
+/** Whether the space is on this directory, on this machine. An unknown directory is another one. */
+export function isOn({ cwd, machine }: MuxSpace, expected: string): boolean {
+  // The same path on another machine is another directory.
+  return machine === undefined && cwd !== undefined && canonicalPrefix(cwd) === canonicalPrefix(expected);
+}
+
 /** Throws MUX_CONFLICT unless this is still the space the session opened: the same name and directory, on this machine. */
 export function checkOwned(mux: Pick<MuxConnector, "name">, space: MuxSpace, { name, cwd }: OwnedSpace): void {
   checkCwd(space, cwd);
@@ -327,10 +333,10 @@ function checkLocal({ id, name, machine }: MuxSpace): void {
   });
 }
 
-function checkCwd({ id, name, cwd, machine }: MuxSpace, expected: string): void {
+function checkCwd(space: MuxSpace, expected: string): void {
+  if (isOn(space, expected)) return;
+  const { id, name, cwd, machine } = space;
   const wanted = canonicalPrefix(expected);
-  // The same path on another machine is another directory.
-  if (machine === undefined && cwd !== undefined && canonicalPrefix(cwd) === wanted) return;
   const actual = cwd === undefined ? "no cwd" : machine === undefined ? `cwd ${cwd}` : `cwd ${cwd} on ${machine}`;
   throw new BenchError("MUX_CONFLICT", `The space '${name ?? id}' has ${actual}, not ${wanted}.`, {
     hint: "Close or rename that space, or use another name.",
