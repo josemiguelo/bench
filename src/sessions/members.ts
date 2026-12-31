@@ -10,12 +10,12 @@ import { inspectWorktree, listRegistered, type RegisteredWorktree, type Worktree
 import { type AddTarget, type PreparedAdd, prepareAdd, runAddHooks } from "../repos/add.ts";
 import { resolveRepo } from "../repos/resolve.ts";
 import { openNamedRepo } from "../repos/workspace.ts";
-import { checkHome, findHome, type SessionContext } from "./lifecycle.ts";
+import { checkSessionHome, findHome, type SessionContext } from "./lifecycle.ts";
 import { requireSession } from "./resolve.ts";
 import { requireSessions, type SessionId, sessionId, writeSession } from "./store.ts";
 import type { SessionMember, SessionRecord } from "./types.ts";
 
-// The worktrees of a session. Only this file and drop.ts change a repo.
+// The worktrees of a session. Only this file, drop.ts, and finish.ts change a repo.
 
 export interface MemberRequest {
   /** Name of a member of the home. Undefined for the home repo itself. */
@@ -50,14 +50,7 @@ export async function openMember(context: SessionContext, record: SessionRecord,
   const { workspace, homes } = context;
   const session = sessionId(record.home, record.topic);
   const home = await findHome(context, record);
-  const blockers = checkHome(home);
-  if (home.repo.path !== record.home_repo.path) {
-    blockers.unshift(
-      new BenchError("STATE_ERROR", `The session '${record.id}' belongs to ${record.home_repo.path}, but '${record.home}' is now ${home.repo.path}.`, {
-        hint: "Point the home back to the old repo, or open another session.",
-      }),
-    );
-  }
+  const blockers = checkSessionHome(record, home);
   if (name === undefined) {
     return { workspace, location: atRoot(home.location), repo: home.repo, session, id: record.home, self: true, base_branch: undefined, blockers };
   }

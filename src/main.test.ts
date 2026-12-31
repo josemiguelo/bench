@@ -107,7 +107,7 @@ describe("help and version", () => {
     expect(COMMAND_GROUPS.map((group) => [group.name, Object.keys(group.commands)])).toEqual([
       ["config", ["show", "validate"]],
       ["wt", ["list", "show", "add", "merge", "remove"]],
-      ["session", ["list", "inspect", "open", "add-repo", "repair", "close", "drop", "open-tab", "close-tab"]],
+      ["session", ["list", "inspect", "open", "add-repo", "repair", "close", "finish", "drop", "open-tab", "close-tab"]],
     ]);
   });
 
@@ -213,7 +213,7 @@ describe("errors", () => {
   });
 
   test.each([
-    ...["handoff", "finish"].map((command) => ["session", command]),
+    ...["handoff", "agent"].map((command) => ["session", command]),
     ["agent"],
     ["agent", "swap"],
     ["agent", "permissions"],
@@ -2934,6 +2934,132 @@ describe("session drop", () => {
     expect(readdirSync(join(state, "locks"))).toEqual([]);
     expect([path, ...paths].filter((file) => existsSync(file))).toEqual([]);
     expect(fake.changes.at(-1)).toContain("space.close");
+  });
+});
+
+describe("session finish", () => {
+  /** A session `hq/foo` with an open space. `app` needs `lib` first, and goes into `dev`. Each is one commit ahead. */
+  const setUp = async (name: string) => {
+    const dir = join(scratch, `finish-${name}`);
+    const [app, lib] = [new RepoFixture(join(dir, "app")), new RepoFixture(join(dir, "lib"))];
+    git(app.path, "branch", "dev", "main");
+    const home = createHome(join(dir, "hq"), `[home.members.app]\npath = "${app.path}"\ntarget_branch = "dev"\ndepends_on = ["lib"]\n[home.members.lib]\npath = "${lib.path}"\n`);
+    const config = writeConfig(`finish-${name}-config`, { "config.toml": `trusted_roots = ["${dir}"]\nworktree_dir = "all_worktrees"\n[homes]\nhq = "${home.path}"\n` });
+    const fake = new FakeHerdr(join(dir, "herdr"));
+    const state = join(dir, "state");
+    const env = { ...ENV, ...fake.env, BENCH_MUX: "herdr", BENCH_CONFIG_DIR: config, BENCH_STATE_DIR: state };
+    const callWith = async (more: Env, ...argv: string[]) => {
+      const { exitCode, stdout } = await runIn(scratch, { ...env, ...more }, "session", ...argv, "--json");
+      return { exitCode, ...JSON.parse(stdout) };
+    };
+    const call = (...argv: string[]) => callWith({}, ...argv);
+    const text = async (...argv: string[]) => (await runIn(scratch, env, "session", ...argv)).stdout;
+    expect((await call("open", "foo", "--home", "hq")).ok).toBe(true);
+    for (const [id, repo] of [["app", app], ["lib", lib]] as const) {
+      expect((await call("add-repo", id, "--in", "hq/foo")).ok).toBe(true);
+      repo.commit("foo", `${id}.txt`);
+    }
+    const path = sessionPath(state, { home: "hq", topic: "foo" });
+    const has = (repo: RepoFixture, branch: string, file: string) => git(repo.path, "ls-tree", "--name-only", branch).split("\n").includes(file);
+    return { dir, app, lib, config, fake, state, env, call, callWith, text, path, has, paths: [app.worktree("foo"), lib.worktree("foo")] as const };
+  };
+
+  test("--plan shows every step in order and changes nothing, and finishing does it", async () => {
+    const { dir, app, lib, fake, env, config, call, text, path, has, paths } = await setUp("plan");
+    expect((await runIn(scratch, env, "config", "show", "--config-dir", config)).stdout).toContain("app, target_branch dev, depends_on lib (from");
+    const before = [snapshot(app.path), snapshot(lib.path), snapshot(join(dir, "state")), fake.changes.length];
+    const planned = await call("finish", "hq/foo", "--plan");
+    const merge = { strategy: "ff-only", already_up_to_date: false, needs_rebase: false, unrelated_target_changes: [], hooks: [] };
+    expect(planned.exitCode).toBe(0);
+    expect(planned.data).toEqual({
+      plan: true,
+      session: { id: "hq/foo", home: "hq", topic: "foo" },
+      state_path: path,
+      keep_branches: false,
+      keep_worktrees: false,
+      members: [
+        expect.objectContaining({ id: "lib", merge: expect.objectContaining({ ...merge, target: expect.objectContaining({ branch: "main" }) }) }),
+        {
+          ...{ id: "app", self: false, adopted: false, repo_path: app.path, worktree_path: paths[0] },
+          merge: {
+            ...merge,
+            source: { handle: "foo", path: paths[0], branch: "foo", oid: git(app.path, "rev-parse", "foo") },
+            target: { branch: "dev", oid: git(app.path, "rev-parse", "dev"), worktree: null },
+            commits: [{ oid: git(app.path, "rev-parse", "foo"), subject: "app.txt" }],
+            commands: [expect.arrayContaining(["update-ref", "refs/heads/dev"])],
+          },
+          removal: {
+            worktree: expect.objectContaining({ path: paths[0], status: "clean" }),
+            branch: { name: "foo", action: "delete", merged: false },
+            commands: [["git", "-C", app.path, "worktree", "remove", paths[0]], ["git", "-C", app.path, "branch", "-D", "foo"]],
+            hooks: [],
+          },
+        },
+      ],
+      space: { action: "close", mux: "herdr", id: "sp1", name: "hq/foo" },
+      skip_hooks: false,
+      can_proceed: true,
+      blockers: [],
+    });
+    const shown = await text("finish", "hq/foo", "--plan");
+    expect(shown).toStartWith("Plan: finish session 'hq/foo'\n  lib: merge 'foo' into 'main'\n");
+    expect(shown).toContain("    branch:           foo (delete once it is merged)\n");
+    expect([snapshot(app.path), snapshot(lib.path), snapshot(join(dir, "state")), fake.changes.length]).toEqual(before);
+
+    const [old, landed] = [git(lib.path, "rev-parse", "main"), git(lib.path, "rev-parse", "foo")];
+    const finished = await text("finish", "hq/foo");
+    expect(finished).toStartWith(`✔ Finished session 'hq/foo'
+  lib: merged
+    source:   foo ${landed} (unchanged)
+    target:   main ${old} -> ${landed}
+    commits:  1 commit
+    worktree: ${paths[1]} (removed)
+    branch:   foo (deleted)
+  app: merged
+`);
+    expect(finished).toEndWith("  space: hq/foo (herdr, closed)\n");
+    expect([has(lib, "main", "lib.txt"), has(app, "dev", "app.txt"), has(app, "main", "app.txt")]).toEqual([true, true, false]);
+    expect([...paths, path].filter((file) => existsSync(file))).toEqual([]);
+    expect(fake.spaces).toEqual([]);
+    expect((await call("finish", "hq/foo")).error.code).toBe("SESSION_NOT_FOUND");
+  });
+
+  test("--rebase, --keep-worktrees, and --no-mux", async () => {
+    const { lib, fake, callWith, has, paths, path } = await setUp("keep");
+    lib.commit("main", "newer.txt");
+    const env = { BENCH_MUX: undefined, BENCH_SESSION_ID: "hq/foo" };
+    expect(await callWith(env, "finish", "--no-mux", "--ff-only")).toMatchObject({ exitCode: 1, error: { code: "NOT_FAST_FORWARD" } });
+    const result = await callWith(env, "finish", "--no-mux", "--rebase", "--keep-worktrees");
+    expect(result).toMatchObject({ exitCode: 0, data: { finished: true, members: [{ id: "lib", merge: { merged: true, rebased: true }, removal: null }, { id: "app" }], space: { action: "skipped", closed: false } } });
+    expect([has(lib, "main", "lib.txt"), existsSync(path), paths.every((file) => existsSync(file)), fake.spaces.length]).toEqual([true, false, true, 1]);
+  });
+
+  test("refuses flags that contradict each other, and reports how far it got", async () => {
+    const { app, config, call, text, path, paths } = await setUp("refuse");
+    for (const argv of [["--rebase", "--ff-only"], ["--keep-branches", "--keep-worktrees"], ["--no-mux", "--mux", "herdr"]]) {
+      expect(await call("finish", "hq/foo", ...argv)).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    }
+    const file = join(config, "config.toml");
+    writeFileSync(file, `${readFileSync(file, "utf8")}[repos.app]\npath = "${app.path}"\nhooks.pre_merge = [{ argv = ["false"] }]\n`);
+    expect(await call("finish", "hq/foo")).toMatchObject({
+      exitCode: 1,
+      data: { finished: false, members: [{ id: "lib", merge: { merged: true }, removal: null }, { id: "app", merge: { merged: false, hooks: [{ status: "failed" }] }, removal: null }] },
+      error: { code: "HOOK_FAILED" },
+    });
+    expect(await text("finish", "hq/foo")).toStartWith("✖ Kept session 'hq/foo'\n  lib: nothing to merge\n");
+    expect([path, ...paths].every((entry) => existsSync(entry))).toBe(true);
+    expect((await call("finish", "hq/foo", "--skip-hooks", "--keep-branches")).data).toMatchObject({ finished: true, members: [{ removal: { removed: true, branch: { deleted: false } } }, {}] });
+  });
+
+  test("from inside its own space and worktree, everything is done before that ends bench", async () => {
+    const { app, lib, fake, state, env, path, has, paths } = await setUp("self");
+    fake.fail({ "space.close": { killCaller: true } });
+    const child = Bun.spawn([...benchCommand(), "session", "finish"], { cwd: paths[0], env: { ...env, HC_TERMINAL_ID: "t1" }, stdout: "ignore", stderr: "ignore" });
+    await child.exited;
+    expect(child.signalCode).toBe("SIGKILL");
+    expect(readdirSync(join(state, "locks"))).toEqual([]);
+    expect([path, ...paths].filter((file) => existsSync(file))).toEqual([]);
+    expect([has(app, "dev", "app.txt"), has(lib, "main", "lib.txt")]).toEqual([true, true]);
   });
 });
 

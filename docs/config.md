@@ -260,6 +260,11 @@ path = "~/code/app"
 path = "~/code/lib"
 protected_refs = ["release"]
 base_branch = "develop"
+target_branch = "develop"
+
+[home.members.docs]
+path = "~/code/docs"
+depends_on = ["app", "lib"]
 ```
 
 | Field | Type | Default | Meaning |
@@ -273,6 +278,10 @@ Each member:
 | `path` | path | required | Path of the member's root. See [Paths of repos](#paths-of-repos) |
 | `protected_refs` | list of strings | `[]` | Branches to protect, on top of the repo's own |
 | `base_branch` | string | the repo's default branch | Where [`bench session add-repo`](sessions.md#add-a-repo) starts a new branch. Any ref works, such as `origin/develop` |
+| `target_branch` | string | the repo's default branch | The local branch [`bench session finish`](sessions.md#finish-a-session) merges into |
+| `depends_on` | list of names | `[]` | Members that `finish` merges before this one |
+
+The names in `depends_on` have to be members of the same home, from `.bench.toml` or an extension. A member that depends on itself, also through others, is a config error.
 
 List your homes in the global config, so bench can find them and their members by name from anywhere:
 

@@ -6,7 +6,7 @@ import { resolveStateDir, withRepoLock } from "../../core/lock.ts";
 import type { AddPlan, RemovePlan } from "../../git/mutate.ts";
 import { atRoot, type RepoLocation } from "../../git/repo.ts";
 import { findWorktree, type RegisteredWorktree } from "../../git/worktrees.ts";
-import { type HookPlan, planPhase as planRepoPhase } from "../../repos/hooks.ts";
+import type { HookPlan } from "../../repos/hooks.ts";
 import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
 import { locateTarget } from "../../repos/target.ts";
 import type { FlagValues } from "../args.ts";
@@ -85,19 +85,6 @@ export function findTarget({ location }: ChangeTarget, registered: RegisteredWor
 /** Holds the repo's lock during `work`. */
 export function lockTarget<T>({ location }: ChangeTarget, { env, cwd }: ChangeInput, work: () => Promise<T>): Promise<T> {
   return withRepoLock(resolveStateDir(env, cwd), location.common_dir, work);
-}
-
-/** Plans a phase of the target's hooks. With `--skip-hooks` they are still listed, but nothing about them blocks. */
-export function planPhase(
-  { workspace, location, repo }: ChangeTarget,
-  { flags }: ChangeInput,
-  phase: HookPhase,
-  registered: readonly RegisteredWorktree[],
-  worktree: Pick<RegisteredWorktree, "handle" | "path" | "branch">,
-  /** The branch a merge goes into. */
-  into?: string,
-): HookPlan {
-  return planRepoPhase(workspace, location, repo, { phase, worktree, registered, skip: flags["skip-hooks"], into });
 }
 
 /** What every `--plan` reports besides the plan itself. */

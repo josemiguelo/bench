@@ -416,9 +416,11 @@ path = "~/code/app"
     ["[home.members.x]\npath = 'x'", "home.members.x.path: must be an absolute path"],
     ["[home.members.x]\npath = '/x'\nreview_prefix = 'X'", "home.members.x.review_prefix: isn't a field"],
     ["[home.members.x]\npath = '/x'\nbase_branch = 1", "home.members.x.base_branch: must be"],
-    ["[home.members.x]\npath = '/x'\ndepends_on = ['y']", "home.members.x.depends_on: isn't a field"],
+    ["[home.members.x]\npath = '/x'\ndepends_on = 'y'", "home.members.x.depends_on: must be a list"],
+    ["[home.members.x]\npath = '/x'\ndepends_on = ['y', 'a/b']", "home.members.x.depends_on[1]: "],
+    ["[home.members.x]\npath = '/x'\ndepends_on = ['y', 'z', 'y']", "home.members.x.depends_on[2]: repeats 'y'"],
     ["[home.members.x]\npath = '/x'\nreview_command = ['y']", "home.members.x.review_command: isn't a field"],
-    ["[home.members.x]\npath = '/x'\ntarget_branch = 'y'", "home.members.x.target_branch: isn't a field"],
+    ["[home.members.x]\npath = '/x'\ntarget_branch = ''", "home.members.x.target_branch: must be a non-empty string"],
   ])("rejects %j", (text, expected) => {
     const found = benchIssues(text);
     expect(found).toHaveLength(1);
@@ -428,6 +430,13 @@ path = "~/code/app"
   test("members can set base_branch, also in an extension", () => {
     expect(bench('[home.members.x]\npath = "/x"\nbase_branch = "origin/next"').value.home?.members).toEqual([
       { id: "x", path: "/x", base_branch: "origin/next", source: "/app/.bench.toml" },
+    ]);
+  });
+
+  test("members can set target_branch and depends_on", () => {
+    expect(bench('[home.members.x]\npath = "/x"\ntarget_branch = "release/1"\ndepends_on = ["y"]\n[home.members.y]\npath = "/y"').value.home?.members).toEqual([
+      { id: "x", path: "/x", target_branch: "release/1", depends_on: ["y"], source: "/app/.bench.toml" },
+      { id: "y", path: "/y", source: "/app/.bench.toml" },
     ]);
   });
 

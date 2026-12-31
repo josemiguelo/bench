@@ -321,6 +321,14 @@ export function checkHome({ session, repo }: HomeTarget): BenchError[] {
   return blockers;
 }
 
+/** The same, for a session that is saved: the home also has to be the repo the session was opened in. */
+export function checkSessionHome(record: SessionRecord, home: HomeTarget): BenchError[] {
+  const blockers = checkHome(home);
+  if (home.repo.path === record.home_repo.path) return blockers;
+  const message = `The session '${record.id}' belongs to ${record.home_repo.path}, but '${record.home}' is now ${home.repo.path}.`;
+  return [new BenchError("STATE_ERROR", message, { hint: "Point the home back to the old repo, or open another session." }), ...blockers];
+}
+
 async function planFor(
   { workspace, stateDir }: SessionContext,
   request: SessionRequest,

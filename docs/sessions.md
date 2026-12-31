@@ -229,7 +229,7 @@ The worktree has to exist and have a branch checked out. bench refuses:
 
 ### Which session
 
-`inspect`, `add-repo`, `repair`, and `drop` take the first match:
+`inspect`, `add-repo`, `repair`, `finish`, and `drop` take the first match:
 
 1. The session you name, for `add-repo` with `--in`
 2. `BENCH_SESSION_ID`, if you set it. If it isn't `<home>/<topic>`, that is a `USAGE_ERROR`. If there is no such session, `SESSION_NOT_FOUND`
@@ -291,6 +291,42 @@ If the session has a space and bench can't ask its multiplexer, `repair` changes
 
 It also works from inside the space. bench saves that the space is closed and gives up its lock before it closes it. If the multiplexer then reports an error, bench saves the space again.
 
+### Finish a session
+
+```sh
+bench session finish hq/search --plan
+bench session finish hq/search
+bench session finish hq/search --rebase
+```
+
+`finish` lands the work of a session on your machine, and cleans up:
+
+1. **Check everything.** One dirty worktree, untrusted hook, or space bench can't ask about stops it here, before anything changes.
+2. **Merge every branch**, like [`bench wt merge`](worktrees.md#merge-a-worktree), with its `pre_merge` and `post_merge` hooks. If one fails, bench stops and removes nothing.
+3. **Remove the worktrees**, like [`bench wt remove`](worktrees.md#remove-a-worktree), with its `pre_remove` hooks, and delete the merged branches.
+4. **Delete the session, and close its space.**
+
+It never fetches or pushes. Do that yourself when you are ready.
+
+| Flag | Effect |
+| --- | --- |
+| `--rebase`, `--ff-only` | What to do when a target has new commits: rebase the branch, or refuse. Default: each repo's `merge_strategy` |
+| `--keep-branches` | Keeps the merged branches |
+| `--keep-worktrees` | Keeps the worktrees and their branches. Not with `--keep-branches` |
+| `--skip-hooks` | Runs none of these hooks |
+| `--no-mux` | Leaves the space alone, and needs no multiplexer. Not with `--mux` |
+
+**Where it goes.** A branch goes into the member's [`target_branch`](config.md#homes), or else into the repo's default branch. The home itself always goes into its default branch.
+
+**In which order.** A member comes after the ones in its [`depends_on`](config.md#homes), so its hooks see their merged code. Otherwise the order is the one you added them in. The home itself is last.
+
+**If it stops halfway**, fix the problem and run it again. The merges that landed stay, and count as done. bench doesn't run their merge hooks again, also not a `post_merge` hook that failed.
+
+- A branch without new commits has nothing to merge. Its worktree is removed like the others.
+- A worktree that is gone, or on another branch than the session knows, stops it. [Repair](#repair-a-session) the session first, or drop it.
+- A branch whose upstream doesn't have all its commits stays, with a warning.
+- You have to [trust](config.md#trust) the home, since it says where the branches go.
+
 ### Drop a session
 
 ```sh
@@ -299,7 +335,7 @@ bench session drop hq/search
 bench session drop hq/search --keep-worktrees   # only forget the session
 ```
 
-`drop` discards a session. It removes the worktree of each repo in it, also the ones you [adopted](#adopt-a-worktree), then deletes the session, and closes its space last. `--plan` marks adopted worktrees. The branches stay.
+`drop` discards a session without merging anything. It removes the worktree of each repo in it, also the ones you [adopted](#adopt-a-worktree), then deletes the session, and closes its space last. `--plan` marks adopted worktrees. The branches stay.
 
 | Flag | Effect |
 | --- | --- |
@@ -330,7 +366,7 @@ bench replaces a session file in one step, and never changes one it can't read: 
 
 ## Plans
 
-Every command here that opens, adds, repairs, closes, or drops something takes `--plan`. For `add-repo`, it shows the git command and hooks, for `repair` the fixes, and for `drop` both the git commands and the space. For the others, it names the multiplexer, and only asks it for its list of spaces. When it isn't running, that is a blocker. `open` still shows you the space, layout, and tabs.
+Every command here that opens, adds, repairs, closes, finishes, or drops something takes `--plan`. For `add-repo`, it shows the git command and hooks, for `repair` the fixes, and for `finish` and `drop` the git commands, the hooks, and the space. For the others, it names the multiplexer, and only asks it for its list of spaces. When it isn't running, that is a blocker. `open` still shows you the space, layout, and tabs.
 
 ## Connectors
 

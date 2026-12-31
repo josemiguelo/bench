@@ -56,6 +56,10 @@ export interface MemberConfig {
   path: string;
   /** Where new branches for a session start, instead of at the default branch. */
   base_branch?: string;
+  /** The local branch a session merges into, instead of the default branch. */
+  target_branch?: string;
+  /** Members of the same home that a session merges first. */
+  depends_on?: string[];
   protected_refs?: string[];
   /** The files that protect each ref. Present together with protected_refs. */
   protected_ref_origins?: Record<string, string[]>;
@@ -287,12 +291,14 @@ function parseMembers(reader: TableReader, { source, home }: FileContext): Membe
     member.require("path");
     const path = member.absolutePath("path", home);
     const base_branch = member.string("base_branch");
+    const target_branch = member.string("target_branch");
+    const depends_on = member.ids("depends_on");
     const protected_refs = member.strings("protected_refs");
     const protected_ref_origins = protected_refs && Object.fromEntries(protected_refs.map((ref) => [ref, [source]]));
     member.rejectUnknown();
     if (!validName || path === undefined) return [];
     return [
-      defined({ id, path: canonicalPath(path), base_branch, protected_refs, protected_ref_origins, source }),
+      defined({ id, path: canonicalPath(path), base_branch, target_branch, depends_on, protected_refs, protected_ref_origins, source }),
     ];
   });
 }

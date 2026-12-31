@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
-import { extendMembers, listSettings } from "../config/layers.ts";
+import { checkDependencies, extendMembers, listSettings } from "../config/layers.ts";
 import { checkLayout, type GlobalConfig, type NamedRepo, readBenchFile } from "../config/load.ts";
 import { fieldPath } from "../config/reader.ts";
 import { type BenchFile, DEFAULTS, type MemberConfig } from "../config/schema.ts";
@@ -219,6 +219,9 @@ export function loadHomes(workspace: Workspace): Promise<LoadedHome[]> {
       home.warnings.push(...describeOverrides(findEntry(config, location), bench));
       if (bench.file.home !== undefined) {
         home.members = extendMembers(bench.file.home.members, extension);
+        for (const { member, message } of checkDependencies(home.members, bench.issues.length === 0)) {
+          home.issues.push({ file: member.source, field: memberField(home, member, "depends_on"), message });
+        }
       } else if (bench.issues.length === 0) {
         home.issues.push({ file: source, field, message: `points to ${bare_path}, which has no [home] in a ${BENCH_FILE}` });
       }
@@ -227,13 +230,16 @@ export function loadHomes(workspace: Workspace): Promise<LoadedHome[]> {
   );
 }
 
+/** Where a member's setting is in the file that declares it. */
+function memberField(home: LoadedHome, { id, source }: MemberConfig, field: string): string {
+  const table = source === home.bench_file ? ["home"] : ["home_extensions", home.id];
+  return fieldPath(...table, "members", id, field);
+}
+
 /** Adds an issue for each member whose path leads to a linked worktree. */
 async function checkMembers(git: Git, home: LoadedHome): Promise<LoadedHome> {
   const found = await Promise.all(
-    home.members.map(({ id, path, source }) => {
-      const table = source === home.bench_file ? ["home"] : ["home_extensions", home.id];
-      return checkRepoPath(git, path, source, fieldPath(...table, "members", id, "path"));
-    }),
+    home.members.map((member) => checkRepoPath(git, member.path, member.source, memberField(home, member, "path"))),
   );
   home.issues.push(...found.flat());
   return home;

@@ -426,6 +426,27 @@ describe("homes", () => {
     expect((await resolve(open(app.worktree("main"), HOMES, extend("")))).protected_refs).toEqual(["main", "release"]);
   });
 
+  test("check depends_on after the extensions are merged in", async () => {
+    const home = newRepo();
+    const extend = (id: string, ...depends_on: string[]) => member("home_extensions.deps", id, `/${id}`, `depends_on = ${JSON.stringify(depends_on)}\n`);
+    const own = (id: string, ...depends_on: string[]) => member("home", id, `/${id}`, `depends_on = ${JSON.stringify(depends_on)}\n`);
+    const check = async (bench: string, extensions = "") => {
+      writeFiles(home.worktree("main"), { ".bench.toml": bench });
+      const workspace = open(scratch, `[homes]\ndeps = "${home.path}"\n`, extensions);
+      const [loaded] = await loadHomes(workspace);
+      return loaded!.issues.map(({ file, field, message }) => [file === workspace.config.files[1] ? "local" : "bench", field, message]);
+    };
+    expect(await check(own("a", "b", "c") + own("b", "c") + own("c"))).toEqual([]);
+    expect(await check(own("a", "a"))).toEqual([["bench", "home.members.a.depends_on", "names 'a' itself"]]);
+    expect(await check(own("a", "nope"))).toEqual([["bench", "home.members.a.depends_on", "names 'nope', which isn't a member of this home"]]);
+    expect(await check(own("a", "b") + own("b", "c") + own("c", "a"))).toEqual([["bench", "home.members.c.depends_on", "dependency cycle: a -> b -> c -> a"]]);
+    // An extension can add a missing member, or close a cycle.
+    expect(await check(own("a", "side"), extend("side"))).toEqual([]);
+    expect(await check(own("a", "side"), extend("side", "a"))).toEqual([["local", "home_extensions.deps.members.side.depends_on", "dependency cycle: a -> side -> a"]]);
+    // A member that can't be read isn't reported a second time as unknown.
+    expect(await check(`${own("a", "b")}[home.members.b]\npath = "relative"\n`)).toEqual([["bench", "home.members.b.path", expect.any(String)]]);
+  });
+
   test("resolve names of homes and members", async () => {
     const workspace = open(scratch, HOMES);
     expect((await resolve(workspace, "hq")).path).toBe(hq.path);

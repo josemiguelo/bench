@@ -5,7 +5,7 @@ import { canonicalPrefix, expandTilde, isInside } from "../core/files.ts";
 import { isSafeId, SAFE_ID_RULE } from "../core/names.ts";
 import { describeGitFailure, type Git, type GitResult } from "./exec.ts";
 import { gitRead } from "./read.ts";
-import { type RepoLocation, repoName } from "./repo.ts";
+import { readSymbolicBranch, type RepoLocation, repoName } from "./repo.ts";
 import { type InventoryRepo, inspectWorktree, listRegistered, type RegisteredWorktree, type Worktree } from "./worktrees.ts";
 
 // Planning only reads, and finds every reason not to go on. Only runCommand changes a repo.
@@ -51,6 +51,12 @@ export interface RemoveRequest {
   force: boolean;
   delete_branch: boolean;
   force_branch: boolean;
+  /** The local branch that has to contain the branch before it is deleted. Defaults to the default branch. */
+  merged_into?: string;
+  /** A merge into `merged_into` that happens before the removal. The plan takes it as done. */
+  pending_merge?: "fast-forward" | "rebase";
+  /** Keep a merged branch whose upstream doesn't have all its commits, with a warning. Otherwise that blocks. */
+  keep_unpushed?: boolean;
 }
 
 export interface RemovePlan {
@@ -65,7 +71,7 @@ export interface BranchPlan {
   /** Null when the worktree is detached. */
   name: string | null;
   action: "keep" | "delete";
-  /** Whether the default branch contains it. Null when bench didn't check or can't tell. */
+  /** Whether the default branch, or `merged_into`, contains it now. Null when bench didn't check or can't tell. */
   merged: boolean | null;
   /** Null when the branch stays. */
   command: string[] | null;
@@ -200,11 +206,16 @@ export async function planRemove(
   if (request.delete_branch && worktree.branch === null) {
     warnings.push("The worktree has no branch checked out, so there is no branch to delete.");
   } else if (request.delete_branch && worktree.branch !== null) {
-    branch.action = "delete";
-    branch.command = gitCommand(location, "branch", request.force_branch ? "-D" : "-d", worktree.branch);
-    const { merged, problem } = await checkMerged(git, repo, worktree.branch);
+    const { merged, problem, unpushed, beyond_head = false } = await checkMerged(git, repo, worktree.branch, request);
     branch.merged = merged;
-    if (problem !== undefined && !request.force_branch) {
+    const keep = unpushed !== undefined && request.keep_unpushed === true && !request.force_branch;
+    if (keep) {
+      warnings.push(`The branch '${worktree.branch}' stays, because ${unpushed} doesn't have all its commits.`);
+    } else {
+      branch.action = "delete";
+      branch.command = gitCommand(location, "branch", request.force_branch || beyond_head ? "-D" : "-d", worktree.branch);
+    }
+    if (problem !== undefined && !keep && !request.force_branch) {
       blockers.push(
         new BenchError("UNMERGED_BRANCH", problem, {
           hint: "Leave out '--delete-branch' to keep the branch, or pass '--force-branch' to delete it anyway.",
@@ -297,26 +308,50 @@ async function isHeldByRef(git: Git, location: RepoLocation, commit: string): Pr
   return result.ok && result.stdout.trim() !== "";
 }
 
+interface MergedCheck {
+  merged: boolean | null;
+  /** Why bench doesn't delete it. */
+  problem?: string;
+  /** Its upstream, when the only problem is that this doesn't have all its commits. */
+  unpushed?: string;
+  /** `merged_into` has it, but HEAD doesn't, so git only deletes it with -D. */
+  beyond_head?: boolean;
+}
+
 /** Whether a branch is safe to delete, by bench's rule and by git's own. */
 async function checkMerged(
   git: Git,
   { location, default_branch }: InventoryRepo,
   branch: string,
-): Promise<{ merged: boolean | null; problem?: string }> {
-  if (default_branch === null) {
+  { merged_into, pending_merge }: RemoveRequest,
+): Promise<MergedCheck> {
+  const into = merged_into ?? default_branch;
+  if (into === null) {
     return { merged: null, problem: `bench can't tell if '${branch}' is merged, because the default branch is unknown.` };
   }
-  const ref = `refs/heads/${branch}`;
-  const merged = await isAncestor(git, location, ref, `refs/heads/${default_branch}`);
-  if (merged === null) return { merged, problem: `bench can't tell if '${branch}' is merged into '${default_branch}'.` };
-  if (!merged) return { merged, problem: `'${branch}' has commits that aren't in '${default_branch}'.` };
+  const [ref, target] = [`refs/heads/${branch}`, `refs/heads/${into}`];
+  const merged = await isAncestor(git, location, ref, target);
+  if (pending_merge === undefined) {
+    if (merged === null) return { merged, problem: `bench can't tell if '${branch}' is merged into '${into}'.` };
+    if (!merged) return { merged, problem: `'${branch}' has commits that aren't in '${into}'.` };
+  }
+  /** Whether `other` has the branch by the time bench deletes it. A rebase gives it new commits. */
+  const willContain = async (other: string): Promise<boolean> =>
+    (pending_merge !== undefined && other === target) || (pending_merge !== "rebase" && (await isAncestor(git, location, ref, other)) === true);
 
   // `git branch -d` ignores the default branch: it compares with the upstream, or else with HEAD.
   // Find out now, not after the worktree is gone.
   const upstream = (await read(git, location, "for-each-ref", "--format=%(upstream)", ref)).stdout.trim();
-  const reference = upstream !== "" && (await resolveCommit(git, location, upstream)) !== null ? upstream : "HEAD";
-  if (await isAncestor(git, location, ref, reference)) return { merged };
-  return { merged, problem: `'${branch}' is merged into '${default_branch}' but not into ${reference}, so git won't delete it.` };
+  const tracked = upstream !== "" && (await resolveCommit(git, location, upstream)) !== null;
+  if (tracked) {
+    if (await willContain(upstream)) return { merged };
+    return { merged, unpushed: upstream, problem: `'${branch}' is merged into '${into}' but not into ${upstream}, so git won't delete it.` };
+  }
+  const head = await readSymbolicBranch(git, location, "HEAD", "refs/heads/");
+  if (await willContain(head === null ? "HEAD" : `refs/heads/${head}`)) return { merged };
+  // The caller named the branch it merged into, so that is what counts.
+  if (merged_into !== undefined) return { merged, beyond_head: true };
+  return { merged, problem: `'${branch}' is merged into '${into}' but not into HEAD, so git won't delete it.` };
 }
 
 /** The canonical directory for new worktrees. It doesn't have to exist: git creates it. */

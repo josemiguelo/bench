@@ -219,6 +219,38 @@ describe("planRemove", () => {
     expect((await runCommand(runner, plan.branch.command!, "x"))?.code).toBe("GIT_ERROR");
   });
 
+  test("merged_into decides instead of the default branch, and proves it before it uses -D", async () => {
+    const fixture = newFixture();
+    git(fixture.path, "branch", "dev", "main");
+    fixture.add("x", "main");
+    const repo = await configure(fixture);
+    const plan = async (more: Partial<RemoveRequest> = {}) => {
+      const { branch, blockers, warnings } = await remove(repo, "x", { delete_branch: true, merged_into: "dev", ...more });
+      return { flag: branch.command?.[4], merged: branch.merged, codes: blockers.map(({ code }) => code as string), warnings };
+    };
+    // HEAD is main, which has it too.
+    expect(await plan()).toEqual({ flag: "-d", merged: true, codes: [], warnings: [] });
+    fixture.commit("x", "work.txt");
+    expect(await plan()).toMatchObject({ merged: false, codes: ["UNMERGED_BRANCH"] });
+    // Before the merge, the plan shows what the removal needs after it.
+    expect(await plan({ pending_merge: "fast-forward" })).toEqual({ flag: "-D", merged: false, codes: [], warnings: [] });
+    expect(await plan({ pending_merge: "fast-forward", merged_into: "main" })).toMatchObject({ flag: "-d", codes: [] });
+    expect(await plan({ pending_merge: "rebase", merged_into: "main" })).toMatchObject({ flag: "-d", codes: [] });
+    git(fixture.path, "update-ref", "refs/heads/dev", "x");
+    expect(await plan()).toEqual({ flag: "-D", merged: true, codes: [], warnings: [] });
+
+    // An upstream counts, too.
+    git(fixture.path, "remote", "add", "origin", "/nowhere");
+    fixture.setOrigin("x", git(fixture.path, "rev-parse", "main"));
+    git(fixture.path, "branch", "--quiet", "--set-upstream-to=origin/x", "x");
+    expect(await plan()).toMatchObject({ merged: true, codes: ["UNMERGED_BRANCH"] });
+    expect(await plan({ keep_unpushed: true })).toEqual({ flag: undefined, merged: true, codes: [], warnings: [expect.stringContaining("refs/remotes/origin/x")] });
+    fixture.setOrigin("x", git(fixture.path, "rev-parse", "x"));
+    expect(await plan()).toMatchObject({ flag: "-d", codes: [] });
+    // A rebase gives it commits the upstream can't have.
+    expect(await plan({ pending_merge: "rebase", keep_unpushed: true })).toMatchObject({ flag: undefined, warnings: [expect.any(String)] });
+  });
+
   test("doesn't warn about a detached commit that a branch has", async () => {
     const fixture = newFixture();
     git(fixture.path, "worktree", "add", "--quiet", "--detach", fixture.worktree("loose"), "main");

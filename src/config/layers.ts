@@ -60,6 +60,38 @@ export function extendMembers(members: readonly MemberConfig[], extensions: read
   return [...merged.values()];
 }
 
+export interface DependencyProblem {
+  member: MemberConfig;
+  message: string;
+}
+
+/**
+ * Checks `depends_on` across all members of a home. Without `complete`, some members couldn't be
+ * read, so a name that is missing isn't a problem of its own.
+ */
+export function checkDependencies(members: readonly MemberConfig[], complete: boolean): DependencyProblem[] {
+  const problems: DependencyProblem[] = [];
+  const known = new Map(members.map((member) => [member.id, member]));
+  const done = new Set<string>();
+  const open: string[] = [];
+  const visit = (member: MemberConfig): void => {
+    open.push(member.id);
+    for (const id of member.depends_on ?? []) {
+      const dependency = known.get(id);
+      if (id === member.id) problems.push({ member, message: `names '${id}' itself` });
+      else if (dependency === undefined) {
+        if (complete) problems.push({ member, message: `names '${id}', which isn't a member of this home` });
+      } else if (open.includes(id)) {
+        problems.push({ member, message: `dependency cycle: ${[...open.slice(open.indexOf(id)), id].join(" -> ")}` });
+      } else if (!done.has(id)) visit(dependency);
+    }
+    open.pop();
+    done.add(member.id);
+  };
+  for (const member of members) if (!done.has(member.id)) visit(member);
+  return problems;
+}
+
 /** The settings that are present, keyed like Origins. */
 export function listSettings(settings: RepoSettings): Map<string, unknown> {
   const entries: [string, unknown][] = [

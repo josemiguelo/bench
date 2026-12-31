@@ -72,6 +72,18 @@ export class TableReader {
     return undefined;
   }
 
+  /** A list of names, each at most once. */
+  ids(key: string): string[] | undefined {
+    const ids = this.strings(key);
+    const valid = ids?.filter((id, index) => {
+      if (!isSafeId(id)) this.report(key, SAFE_ID_RULE, index);
+      else if (ids.indexOf(id) !== index) this.report(key, `repeats '${id}'`, index);
+      else return true;
+      return false;
+    });
+    return valid?.length === ids?.length ? ids : undefined;
+  }
+
   /** An absolute path, with `~` expanded. */
   absolutePath(key: string, home: string | undefined): string | undefined {
     const path = this.string(key);
