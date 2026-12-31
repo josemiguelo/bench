@@ -244,6 +244,22 @@ export async function applyAdd(git: Git, repo: Pick<InventoryRepo, "location">, 
   return { created, failure };
 }
 
+export interface RemovedWorktree {
+  removed: boolean;
+  branch_deleted: boolean;
+  /** Git can also fail after the removal, when it deletes the branch. */
+  failure?: BenchError;
+}
+
+/** Removes a planned worktree, and then its branch when the plan says so. Check the blockers first. */
+export async function applyRemove(git: Git, { command, branch }: RemovePlan): Promise<RemovedWorktree> {
+  const failure = await runCommand(git, command, "remove the worktree");
+  if (failure !== undefined) return { removed: false, branch_deleted: false, failure };
+  if (branch.command === null) return { removed: true, branch_deleted: false };
+  const branchFailure = await runCommand(git, branch.command, `delete the branch '${branch.name}'`);
+  return { removed: true, branch_deleted: branchFailure === undefined, failure: branchFailure };
+}
+
 export function gitCommand({ common_dir }: RepoLocation, ...args: string[]): string[] {
   return ["git", "-C", common_dir, ...args];
 }

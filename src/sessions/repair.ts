@@ -1,5 +1,5 @@
 import { lstatSync } from "node:fs";
-import { attempt, BenchError } from "../core/errors.ts";
+import { addHint, attempt, BenchError } from "../core/errors.ts";
 import { withSessionLock } from "../core/lock.ts";
 import type { Git } from "../git/exec.ts";
 import { openRepo } from "../git/repo.ts";
@@ -103,10 +103,7 @@ function applyFix(record: SessionRecord, fix: RepairFix): SessionRecord {
 async function checkSpace(connect: RepairContext["connect"], { space, home_repo }: SessionRecord): Promise<Findings> {
   if (space === null || connect === null) return {};
   // Without an answer, an open space would look closed.
-  const blocked = ({ code, message, hint }: BenchError): Findings => {
-    const skip = "To repair everything but the space, pass '--no-mux'.";
-    return { blockers: [new BenchError(code, message, { hint: hint === undefined ? skip : `${hint} ${skip}` })] };
-  };
+  const blocked = (error: BenchError): Findings => ({ blockers: [addHint(error, "To repair everything but the space, pass '--no-mux'.")] });
   const mux = await attempt(connect);
   if (mux instanceof BenchError) return blocked(mux);
   if (mux.name !== space.mux) {
@@ -186,7 +183,7 @@ async function readWorktrees(git: Git, path: string): Promise<RegisteredWorktree
 }
 
 /** Also true for a path bench can't look at, so a member is never dropped because of that. */
-function isThere(path: string): boolean {
+export function isThere(path: string): boolean {
   try {
     return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
   } catch {

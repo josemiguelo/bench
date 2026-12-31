@@ -55,6 +55,11 @@ export function withRepoLock<T>(stateDir: string, repo: string, work: () => Prom
   return withLock(lockPath(stateDir, repo), "repo", repo, work);
 }
 
+/** Holds the locks of several repos. Always takes them in the same order. */
+export function withRepoLocks<T>(stateDir: string, repos: readonly string[], work: () => Promise<T>): Promise<T> {
+  return [...new Set(repos)].sort().reduceRight<() => Promise<T>>((inner, repo) => () => withRepoLock(stateDir, repo, inner), work)();
+}
+
 /** Like withRepoLock, for one session. Other sessions of the same home stay free. */
 export function withSessionLock<T>(stateDir: string, session: SessionKey, work: () => Promise<T>): Promise<T> {
   return withLock(sessionLockPath(stateDir, session), "session", `${session.home}/${session.topic}`, work);

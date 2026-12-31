@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, statSync, writeFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { makeScratch, writeFiles } from "../testing/git-fixture.ts";
-import { lockPath, resolveStateDir, withRepoLock } from "./lock.ts";
+import { lockPath, resolveStateDir, withRepoLock, withRepoLocks } from "./lock.ts";
 
 const scratch = makeScratch("bench-lock-");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -36,6 +36,20 @@ describe("withRepoLock", () => {
     expect(existsSync(path)).toBe(false);
     await expect(withRepoLock(state, "/repo", () => Promise.reject(new Error("boom")))).rejects.toThrow("boom");
     expect(existsSync(path)).toBe(false);
+  });
+
+  test("holds several at once, each repo once, and gives them all back when one is taken", async () => {
+    const state = join(scratch, "several");
+    const locks = () => readdirSync(join(state, "locks"));
+    expect(await withRepoLocks(state, ["/b", "/a", "/b"], async () => locks().length)).toBe(2);
+    expect(await withRepoLocks(state, [], async () => locks().length)).toBe(0);
+    await withRepoLock(state, "/b", async () => {
+      let ran = false;
+      await expect(withRepoLocks(state, ["/b", "/c", "/a"], async () => void (ran = true))).rejects.toMatchObject({ code: "LOCKED" });
+      expect(ran).toBe(false);
+      expect(locks()).toHaveLength(1);
+    });
+    expect(locks()).toEqual([]);
   });
 
   test("refuses a second holder of the same repo only", async () => {

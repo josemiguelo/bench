@@ -1,7 +1,7 @@
 import { BenchError } from "../../core/errors.ts";
 import { type HookResult, runHooks } from "../../core/hooks.ts";
 import { advanceTarget, type MergePlan, planMerge, rebaseSource } from "../../git/merge.ts";
-import { listRegistered } from "../../git/worktrees.ts";
+import { findPath, listRegistered } from "../../git/worktrees.ts";
 import { type CommandResult, defineCommand } from "../command.ts";
 import { type Field, formatArgv, formatBlock, formatOutcome, plural } from "../format.ts";
 import type { HookPlan } from "../../repos/hooks.ts";
@@ -11,7 +11,6 @@ import {
   CHANGE_FLAGS,
   type ChangeTarget,
   describePlan,
-  findPath,
   findTarget,
   lockTarget,
   openTarget,

@@ -94,7 +94,7 @@ Fields that aren't set are absent.
 
 When a `.bench.toml` overrides a setting from `[repos.<name>]`, `warnings` names the setting and both files. A `.bench.toml` with an unknown layout name is a `CONFIG_ERROR` for the `config` commands and a warning for the `wt` commands.
 
-An invalid global config stops every command that reads it with `CONFIG_ERROR`. A home with a problem is an error for the `config` commands, `wt merge`, and `wt remove`, also with `--plan`: it could protect the branch. For the other commands it is a warning.
+An invalid global config stops every command that reads it with `CONFIG_ERROR`. A home with a problem is an error for the `config` commands, `wt merge`, `wt remove`, and a `session drop` that removes worktrees, also with `--plan`: it could protect the branch. For the other commands it is a warning.
 
 `wt list --all` lists every repo even when some can't be read. It then exits 1 with the error code of the first one that failed, and `data` holds all repos. Without `--all`, a repo bench can't read returns only the error.
 
@@ -114,6 +114,8 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 | `session add-repo --plan` | `plan` (always `true`), `session` (`id`, `home`, `topic`), `repo`, `member` (`id`, `self`), `adopt`, `worktree` as in `wt add --plan`, and the [plan fields](#plans) |
 | `session repair` | `changed`, `applied[]` (fixes), `manual_issues[]`, `session` as it is saved now, `state_path` |
 | `session repair --plan` | `plan` (always `true`), `session` (`id`, `home`, `topic`), `state_path`, `fixes[]`, `manual_issues[]`, `can_proceed`, `blockers[]` |
+| `session drop` | `session` (`id`, `home`, `topic`), `state_path`, `keep_worktrees`, `dropped`, `members[]` (dropped members), `space` (a dropped space) or null |
+| `session drop --plan` | `plan` (always `true`), `session`, `state_path`, and `keep_worktrees` as above, `members[]` (dropped members), `space` (a dropped space) or null, `skip_hooks`, `can_proceed`, `blockers[]` |
 | `session open-tab` | `tab`: `mux`, `action` (`created` or `reused`), `space` (`id`, `name`), `id`, `name`, `cwd`, `argv` (null for a plain shell), `terminal` (null when reused or unknown), `selected` |
 | `session open-tab --plan` | `plan` (always `true`), `mux`, `action` (`create`, `reuse`, or `unknown`), `space` or null, `id` or null, the request, `can_proceed`, `blockers[]` |
 | `session close` | `mux`, `closed`, then `id` and `name`, or `reason`: `not_open` |
@@ -132,6 +134,8 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 - **`member_states[]`** has each member's worktree as it is now: `id`, `exists`, `branch` or null, `head_oid` or null, `status`: `clean`, `dirty`, or `unknown`, with `status_reason`.
 - **A fix** has `kind`, `message`, and: for `clear_space` a `reason`: `space_closed` or `space_mismatch`; for `update_space_name` `from` and `to`; for `remove_member` `id` and `worktree_path`; for `update_member_branch` `id`, `from`, and `to`.
 - **A manual issue** has `kind`, `message`, `hint`, and the `id` of the member it is about. `kind` is `space_unnamed`, `home_unreadable`, `home_checkout_missing`, `home_checkout_branch`, `member_unreadable`, `member_unregistered`, `member_missing`, or `member_detached`. These don't change the exit code.
+- **A dropped member** has `id`, `self`, `adopted`, `repo_path`, `worktree_path`, and `action`: `remove`, `keep` (with `--keep-worktrees`), `already_gone`, or `unknown` when something blocks it. Then `removed`, `branch` (`name`, `deleted`), and `hooks[]` (results). In a plan, `worktree`, `branch`, `commands[]`, and `hooks[]` as in `wt remove --plan` instead. Unless the action is `remove`, the first two are null and the lists are empty.
+- **A dropped space** has `action` (`close`, `already_closed`, `skipped` with `--no-mux`, or `unknown`), `mux`, `id`, and `name`, and without `--plan` also `closed`.
 - **The space status** is `space_status`: `open`, `closed`, or `unknown`, with `space_status_reason`. A multiplexer that doesn't answer is a warning.
 - **`reading`** is the home's checkout now: `path`, `branch` or null, `head_oid` or null, `base_oid`, and `moved`: true, false, or null with a `reason`.
 
@@ -163,6 +167,8 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 - `wt remove` with a failed `pre_remove` hook, a new blocker after the hooks, or a branch or commit the hooks changed: `removed` is false. `worktree` is what bench saw before a changed branch or commit.
 - `wt remove --delete-branch` when git can't delete the branch: `removed` is true, `branch.deleted` is false.
 - `session add-repo` with a failed `post_add` hook: the worktree exists, and the session has it as a member.
+- `session drop` when a hook or git stops it: `dropped` is false, and `members[]` says what was `removed`. The session keeps the other members and its space.
+- `session drop` when the multiplexer can't close the space: `dropped` is true, `space.closed` is false.
 - `session open` and `session open-tab` when only part worked: `action` is `created`, and `tabs[]` or `selected` says how far it got. With `--home`, the session is saved.
 - `session list` with a session file bench can't read: `sessions[]` has the others, `unreadable[]` the rest.
 
@@ -196,7 +202,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `UNKNOWN_FLAG` | 2 | The flag doesn't exist |
 | `MISSING_FLAG_VALUE` | 2 | A flag needs a value and has none |
 | `UNEXPECTED_FLAG_VALUE` | 2 | A boolean flag was given a value |
-| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, bench can't use its state directory, a path in it leads to a linked worktree, a home has a problem during `wt merge` or `wt remove`, `wt add` has no usable `worktree_dir`, or the home of a session isn't trusted or has no `[home]` |
+| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, bench can't use its state directory, a path in it leads to a linked worktree, a home has a problem during `wt merge`, `wt remove`, or `session drop`, `wt add` has no usable `worktree_dir`, or the home of a session isn't trusted or has no `[home]` |
 | `NOT_IN_GIT_REPO` | 1 | The current directory, or the `--repo` path, isn't in a git repo |
 | `REPO_NOT_FOUND` | 1 | The `--repo` path doesn't exist, or no home, named repo, or member has this name |
 | `AMBIGUOUS_REPO` | 1 | The `--repo` name stands for more than one repo |

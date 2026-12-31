@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { BenchError } from "../core/errors.ts";
 import { describeReadError, readOptionalFile } from "../core/files.ts";
@@ -101,7 +101,7 @@ export function writeSession(stateDir: string, record: SessionRecord): void {
   const path = sessionPath(stateDir, record);
   const dir = dirname(path);
   const temporary = join(dir, `.${randomUUID()}.tmp`);
-  try {
+  const save = (): void => {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     for (const own of [dirname(dir), dir]) chmodSync(own, 0o700);
     try {
@@ -117,11 +117,38 @@ export function writeSession(stateDir: string, record: SessionRecord): void {
       rmSync(temporary, { force: true });
       throw error;
     }
+  };
+  try {
+    try {
+      save();
+    } catch (error) {
+      // Dropping the home's last session can remove the directory in between.
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      save();
+    }
   } catch (error) {
     throw new BenchError("STATE_ERROR", `bench can't save the session '${record.id}' in ${dir}: ${(error as Error).message}`, {
       hint: "Make that directory writable, or set BENCH_STATE_DIR to another one.",
       cause: error,
     });
+  }
+}
+
+/** Deletes the session's file, and the directory of its home when that was the last one. */
+export function deleteSession(stateDir: string, session: SessionId): void {
+  const path = sessionPath(stateDir, session);
+  try {
+    rmSync(path, { force: true });
+  } catch (error) {
+    throw new BenchError("STATE_ERROR", `bench can't delete the session '${session.id}' in ${path}: ${(error as Error).message}`, {
+      hint: "Make its directory writable, then try again.",
+      cause: error,
+    });
+  }
+  try {
+    rmdirSync(dirname(path));
+  } catch {
+    // It has other sessions, or is gone. The session is deleted either way, and an empty directory does no harm.
   }
 }
 

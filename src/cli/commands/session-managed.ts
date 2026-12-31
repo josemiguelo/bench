@@ -23,18 +23,19 @@ import {
 } from "../../sessions/lifecycle.ts";
 import { readSessionId, requireSession, resolveSession, type ResolvedSession } from "../../sessions/resolve.ts";
 import { listSessions, requireSessions, sessionPath } from "../../sessions/store.ts";
+import { applyDrop, type DropPlan, type DropRequest, type DropResult, type MemberDrop, planDrop, type SpaceDrop } from "../../sessions/drop.ts";
 import { applyRepair, type ManualIssue, planRepair, type RepairFix } from "../../sessions/repair.ts";
 import { type AddedMember, addMember, type MemberPlan, type MemberRequest, type MemberState, type MemberTarget, openMember, planMember, readMemberStates } from "../../sessions/members.ts";
 import { type PublicSession, type SessionMember, type SessionRecord, toPublicSession } from "../../sessions/types.ts";
 import type { FlagValues } from "../args.ts";
 import { type CommandInput, type CommandResult, defineCommand } from "../command.ts";
-import { type Field, formatBlock, formatNotes, formatOutcome, formatTable } from "../format.ts";
+import { type Field, formatArgv, formatBlock, formatFields, formatNotes, formatOutcome, formatTable } from "../format.ts";
 import type { DocumentedFlags } from "../help.ts";
 import type { Style } from "../style.ts";
 import { chooseMux, describeLayout, describeSpacePlan, type LAYOUT_FLAGS, MUX_FLAGS, spacePlanFields } from "./session-shared.ts";
 import { CONFIG_FLAGS, homeWarnings, openGlobalConfig, openWorkspace, type REPO_FLAGS } from "./shared.ts";
-import { summarize, withoutRepeats } from "./wt.ts";
-import { ADD_FLAGS, addPlanFields, CHANGE_FLAGS, checkAddFlags, describeBlockers, describePlan as describeChange, planFields, resultField } from "./wt-shared.ts";
+import { formatStatus, summarize, withoutRepeats } from "./wt.ts";
+import { ADD_FLAGS, addPlanFields, CHANGE_FLAGS, checkAddFlags, describeBlockers, describePlan as describeChange, describeRemoval, formatBranchPlan, hookFields, planFields, resultField } from "./wt-shared.ts";
 
 // The sessions of a home. bench keeps a record of these, unlike of other spaces.
 
@@ -507,6 +508,151 @@ function formatFix(style: Style, fix: RepairFix): string {
 function issueFields(style: Style, issues: readonly ManualIssue[]): Field[] {
   if (issues.length === 0) return [];
   return [["for you to fix", issues.flatMap(({ message, hint }) => [style.warn(message), `  ${style.dim(hint)}`])]];
+}
+
+export const sessionDrop = defineCommand({
+  flags: {
+    "keep-worktrees": { type: "boolean", summary: "Only forget the session, and keep its worktrees and branches" },
+    force: { type: "boolean", summary: "Remove worktrees even with changes that aren't committed, and lose them" },
+    "delete-branches": { type: "boolean", summary: "Also delete the branch of each worktree, if it is merged" },
+    "force-branches": { type: "boolean", summary: "With --delete-branches: delete the branches even if they aren't merged" },
+    "skip-hooks": CHANGE_FLAGS["skip-hooks"],
+    "no-mux": { type: "boolean", summary: "Leave the session's space alone, and don't ask the multiplexer" },
+    ...MUX_FLAGS,
+    plan: CHANGE_FLAGS.plan,
+    ...CONFIG_FLAGS,
+  },
+  args: [{ name: "home/topic", required: false }],
+  async run(input): Promise<CommandResult> {
+    const { flags, args, env, cwd, style } = input;
+    if (flags["keep-worktrees"]) {
+      for (const name of ["force", "delete-branches", "force-branches", "skip-hooks"] as const) {
+        if (flags[name]) throw exclusive("--keep-worktrees", `'--${name}'`);
+      }
+    }
+    if (flags["force-branches"] && !flags["delete-branches"]) {
+      throw new BenchError("USAGE_ERROR", "'--force-branches' only works together with '--delete-branches'.");
+    }
+    if (flags["no-mux"] && flags.mux !== undefined) throw exclusive("--no-mux", "'--mux'");
+    const stateDir = resolveStateDir(env, cwd);
+    const { record } = await resolveSession({
+      stateDir,
+      env,
+      explicit: args["home/topic"],
+      connect: () => (flags["no-mux"] ? undefined : configuredMux(input)),
+    });
+    const request: DropRequest = {
+      keep_worktrees: flags["keep-worktrees"],
+      force: flags.force,
+      delete_branch: flags["delete-branches"],
+      force_branch: flags["force-branches"],
+      skip_hooks: flags["skip-hooks"],
+    };
+    const context = {
+      stateDir,
+      env,
+      open: async () => {
+        const workspace = await openWorkspace(input);
+        return { workspace, homes: workspace.homes };
+      },
+      connect: flags["no-mux"] ? null : () => chooseMux(input, openGlobalConfig(input)),
+    };
+    const { id, home, topic } = record;
+    const shared = { session: { id, home, topic }, state_path: sessionPath(stateDir, record), keep_worktrees: request.keep_worktrees };
+
+    if (flags.plan) {
+      const plan = await planDrop(context, record, request);
+      const { members, space, blockers, warnings } = plan;
+      return {
+        data: { plan: true, ...shared, members: members.map(describeMemberDrop), space, skip_hooks: request.skip_hooks, ...describeBlockers(blockers) },
+        human: formatDropPlan(style, shared, plan),
+        warnings: withoutRepeats(warnings),
+      };
+    }
+    const result = await applyDrop(context, { id, home, topic }, request);
+    const { dropped, members, space, warnings, error } = result;
+    return {
+      data: { ...shared, dropped, members: members.map(({ member, ...outcome }) => ({ ...describeMember(member), ...outcome })), space },
+      human: formatDropped(style, id, result),
+      warnings: withoutRepeats(warnings),
+      error,
+    };
+  },
+});
+
+function describeMember({ id, self, created, repo_path, worktree_path }: SessionMember) {
+  return { id, self, adopted: !created, repo_path, worktree_path };
+}
+
+function describeMemberDrop(drop: MemberDrop) {
+  const { member, action } = drop;
+  if (drop.action !== "remove") return { ...describeMember(member), action, worktree: null, branch: null, commands: [], hooks: [] };
+  const { plan, hooks } = drop.prepared;
+  return { ...describeMember(member), action, ...describeRemoval(plan), hooks: hooks.hooks };
+}
+
+function formatDropMember(style: Style, { id, self, created }: SessionMember): string {
+  const notes = [...(self ? ["(self)"] : []), ...(created ? [] : ["(adopted)"])];
+  return [style.accent(id), ...notes.map((note) => style.dim(note))].join(" ");
+}
+
+function formatDropPlan(style: Style, { session, state_path }: { session: { id: string }; state_path: string }, { members, space, blockers }: DropPlan): string {
+  return [
+    `${style.section("Plan:")} drop session '${style.accent(session.id)}'`,
+    ...members.map((drop) => {
+      const label = formatDropMember(style, drop.member);
+      const { worktree_path: path, branch } = drop.member;
+      if (drop.action !== "remove") {
+        const what = { keep: "keep the worktree", already_gone: style.dim("the worktree is gone already"), unknown: style.warn("can't remove the worktree") }[drop.action];
+        return formatBlock(style, `${label}: ${what}`, [["path", path], ["branch", `${style.accent(branch)} ${style.dim("(keep)")}`]], "  ");
+      }
+      const { plan, hooks } = drop.prepared;
+      return formatBlock(
+        style,
+        `${label}: ${style.warn("remove the worktree")}`,
+        [
+          ["path", path],
+          ["status", formatStatus(style, plan.worktree)],
+          ["branch", formatBranchPlan(style, plan)],
+          ["commands", describeRemoval(plan).commands.map((argv) => formatArgv(style, argv))],
+          ...hookFields(style, [hooks]),
+        ],
+        "  ",
+      );
+    }),
+    formatFields(style, [["session", `delete ${state_path}`], ["space", formatDropSpace(style, space)], ...planFields(style, [], blockers)], "  "),
+  ].join("\n");
+}
+
+function formatDropSpace(style: Style, space: SpaceDrop | null): string {
+  if (space === null) return style.dim("none");
+  const what = {
+    close: style.warn("close, and end its terminals"),
+    already_closed: style.dim("closed already"),
+    skipped: style.dim("left alone, --no-mux"),
+    unknown: style.warn("can't close it"),
+  }[space.action];
+  return `${space.name} ${formatNotes(style, [style.dim(space.mux), what])}`;
+}
+
+function formatDropped(style: Style, id: string, { dropped, members, space }: DropResult): string {
+  const label = `session '${style.accent(id)}'`;
+  const outcome = formatOutcome(style, dropped, `${dropped ? "Dropped" : "Kept"} ${label}`);
+  const status = (): string => {
+    if (space === null) return style.dim("none");
+    if (space.action !== "close") return formatDropSpace(style, space);
+    const now = space.closed ? "closed" : dropped ? style.warn("not closed") : "kept";
+    return `${space.name} ${formatNotes(style, [style.dim(space.mux), now])}`;
+  };
+  return [
+    outcome,
+    ...members.map(({ member, action, removed, branch, hooks }) => {
+      const what = removed ? "removed" : action === "already_gone" ? "gone already" : "kept";
+      const name = branch.name === null ? style.dim("none (detached)") : `${style.accent(branch.name)} ${style.dim(`(${branch.deleted ? "deleted" : "kept"})`)}`;
+      return formatBlock(style, `${formatDropMember(style, member)}: ${what}`, [["path", member.worktree_path], ["branch", name], ...resultField(style, "pre_remove", hooks)], "  ");
+    }),
+    formatFields(style, [["space", status()]], "  "),
+  ].join("\n");
 }
 
 /** `other` is a quoted flag, or something else in words. */

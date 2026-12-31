@@ -239,3 +239,9 @@ async function compare(git: Git, repo: InventoryRepo, head: string | null, base:
 export function gitIn(git: Git, dir: string, args: readonly string[]): Promise<GitResult> {
   return gitRead(git, dir, args, { GIT_CEILING_DIRECTORIES: dirname(dir) });
 }
+
+export function findPath(registered: readonly RegisteredWorktree[], path: string): RegisteredWorktree {
+  const match = registered.find((worktree) => worktree.path === path);
+  if (match === undefined) throw new BenchError("WORKTREE_NOT_FOUND", `${path} is no longer a worktree.`);
+  return match;
+}

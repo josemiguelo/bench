@@ -15,7 +15,7 @@ import { requireSession } from "./resolve.ts";
 import { requireSessions, type SessionId, sessionId, writeSession } from "./store.ts";
 import type { SessionMember, SessionRecord } from "./types.ts";
 
-// The worktrees of a session. This is the only place where a session changes a repo.
+// The worktrees of a session. Only this file and drop.ts change a repo.
 
 export interface MemberRequest {
   /** Name of a member of the home. Undefined for the home repo itself. */

@@ -21,6 +21,7 @@ const command = argv[0] === "do" ? argv[1] : argv[0];
 const failure = read("fail.json", {})[command];
 if (failure !== undefined) {
   if (failure.sleep) Bun.sleepSync(failure.sleep);
+  if (failure.killCaller) process.kill(process.ppid, "SIGKILL");
   if (failure.stdout !== undefined) process.stdout.write(failure.stdout);
   if (failure.stderr !== undefined) process.stderr.write(failure.stderr);
   process.exit(failure.exit ?? 1);
@@ -66,8 +67,8 @@ export class FakeHerdr {
     writeFileSync(join(this.dir, "state.json"), JSON.stringify(spaces));
   }
 
-  /** Makes a command fail, such as `ls` or `tab.new`. */
-  fail(failures: Record<string, { stdout?: string; stderr?: string; exit?: number; sleep?: number }>): void {
+  /** Makes a command fail, such as `ls` or `tab.new`. `killCaller` ends bench, as closing its own space does. Only for a bench in its own process. */
+  fail(failures: Record<string, { stdout?: string; stderr?: string; exit?: number; sleep?: number; killCaller?: boolean }>): void {
     writeFileSync(join(this.dir, "fail.json"), JSON.stringify(failures));
   }
 

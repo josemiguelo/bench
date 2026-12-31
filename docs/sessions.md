@@ -229,7 +229,7 @@ The worktree has to exist and have a branch checked out. bench refuses:
 
 ### Which session
 
-`inspect`, `add-repo`, and `repair` take the first match:
+`inspect`, `add-repo`, `repair`, and `drop` take the first match:
 
 1. The session you name, for `add-repo` with `--in`
 2. `BENCH_SESSION_ID`, if you set it. If it isn't `<home>/<topic>`, that is a `USAGE_ERROR`. If there is no such session, `SESSION_NOT_FOUND`
@@ -291,6 +291,32 @@ If the session has a space and bench can't ask its multiplexer, `repair` changes
 
 It also works from inside the space. bench saves that the space is closed and gives up its lock before it closes it. If the multiplexer then reports an error, bench saves the space again.
 
+### Drop a session
+
+```sh
+bench session drop hq/search --plan
+bench session drop hq/search
+bench session drop hq/search --keep-worktrees   # only forget the session
+```
+
+`drop` discards a session. It removes the worktree of each repo in it, also the ones you [adopted](#adopt-a-worktree), then deletes the session, and closes its space last. `--plan` marks adopted worktrees. The branches stay.
+
+| Flag | Effect |
+| --- | --- |
+| `--keep-worktrees` | Removes no worktree. Not with the next four flags |
+| `--force` | Also removes worktrees with changes or untracked files, and loses them |
+| `--delete-branches` | Also deletes the branch each worktree is on, if it is merged |
+| `--force-branches` | With `--delete-branches`: deletes the branches even if they aren't merged |
+| `--skip-hooks` | Runs no `pre_remove` hooks |
+| `--no-mux` | Leaves the space alone, and needs no multiplexer. Not with `--mux` |
+
+Each worktree is removed like with [`bench wt remove`](worktrees.md#remove-a-worktree), with the same refusals and `pre_remove` hooks. bench checks all of them, and the space, before it changes anything. So one dirty worktree stops the whole drop.
+
+- A worktree that is gone, from the disk and from git, is skipped. If only one of them still has it, bench stops.
+- A space that is closed already is fine. If bench can't ask the multiplexer, or the space isn't the one it opened, it stops.
+- If a hook or git fails halfway, the session stays with the worktrees that are left, and so does its space. Fix the problem and run it again.
+- It also works from inside the space. By the time that closes, everything else is done. If the multiplexer reports an error then, the session is gone, but the space is still open.
+
 ### Where sessions are saved
 
 In `$BENCH_STATE_DIR`, `$XDG_STATE_HOME/bench`, or `~/.local/state/bench`:
@@ -304,7 +330,7 @@ bench replaces a session file in one step, and never changes one it can't read: 
 
 ## Plans
 
-Every command here that opens, adds, repairs, or closes something takes `--plan`. For `add-repo`, it shows the git command and hooks, and for `repair` the fixes. For the others, it names the multiplexer, and only asks it for its list of spaces. When it isn't running, that is a blocker. `open` still shows you the space, layout, and tabs.
+Every command here that opens, adds, repairs, closes, or drops something takes `--plan`. For `add-repo`, it shows the git command and hooks, for `repair` the fixes, and for `drop` both the git commands and the space. For the others, it names the multiplexer, and only asks it for its list of spaces. When it isn't running, that is a blocker. `open` still shows you the space, layout, and tabs.
 
 ## Connectors
 

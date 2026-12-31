@@ -107,7 +107,7 @@ describe("help and version", () => {
     expect(COMMAND_GROUPS.map((group) => [group.name, Object.keys(group.commands)])).toEqual([
       ["config", ["show", "validate"]],
       ["wt", ["list", "show", "add", "merge", "remove"]],
-      ["session", ["list", "inspect", "open", "add-repo", "repair", "close", "open-tab", "close-tab"]],
+      ["session", ["list", "inspect", "open", "add-repo", "repair", "close", "drop", "open-tab", "close-tab"]],
     ]);
   });
 
@@ -213,7 +213,7 @@ describe("errors", () => {
   });
 
   test.each([
-    ...["handoff", "finish", "drop"].map((command) => ["session", command]),
+    ...["handoff", "finish"].map((command) => ["session", command]),
     ["agent"],
     ["agent", "swap"],
     ["agent", "permissions"],
@@ -2827,6 +2827,113 @@ describe("session add-repo", () => {
     expect(ok.length).toBeGreaterThan(0);
     for (const { error } of results.filter(({ ok }) => !ok)) expect(error.code).toBe("LOCKED");
     expect(saved().members).toHaveLength(ok.length);
+  });
+});
+
+describe("session drop", () => {
+  /** A session `hq/foo` with an open space, a worktree of `app`, and an adopted one of `lib`. */
+  const setUp = async (name: string) => {
+    const dir = join(scratch, `drop-${name}`);
+    const [app, lib] = [new RepoFixture(join(dir, "app")), new RepoFixture(join(dir, "lib"))];
+    lib.add("foo", "main");
+    const home = createHome(join(dir, "hq"), `[home.members.app]\npath = "${app.path}"\n[home.members.lib]\npath = "${lib.path}"\n`);
+    const config = writeConfig(`drop-${name}-config`, {
+      "config.toml": `trusted_roots = ["${dir}"]\nworktree_dir = "all_worktrees"\n[homes]\nhq = "${home.path}"\n[repos.app]\npath = "${app.path}"\nhooks.pre_remove = [{ name = "guard", argv = ["true", "{{worktree}}"] }]\n`,
+    });
+    const fake = new FakeHerdr(join(dir, "herdr"));
+    const state = join(dir, "state");
+    const env = { ...ENV, ...fake.env, BENCH_MUX: "herdr", BENCH_CONFIG_DIR: config, BENCH_STATE_DIR: state };
+    const callWith = async (more: Env, ...argv: string[]) => {
+      const { exitCode, stdout } = await runIn(scratch, { ...env, ...more }, "session", ...argv, "--json");
+      return { exitCode, ...JSON.parse(stdout) };
+    };
+    const call = (...argv: string[]) => callWith({}, ...argv);
+    const text = async (...argv: string[]) => (await runIn(scratch, env, "session", ...argv)).stdout;
+    expect((await call("open", "foo", "--home", "hq")).ok).toBe(true);
+    expect((await call("add-repo", "app", "--in", "hq/foo")).ok).toBe(true);
+    expect((await call("add-repo", "lib", "--adopt", "--in", "hq/foo")).ok).toBe(true);
+    const path = sessionPath(state, { home: "hq", topic: "foo" });
+    return { dir, app, lib, fake, state, env, call, callWith, text, path, paths: [app.worktree("foo"), lib.worktree("foo")] as const };
+  };
+
+  test("--plan shows everything and changes nothing, and a drop does it", async () => {
+    const { dir, app, lib, fake, call, text, path, paths } = await setUp("plan");
+    const before = [snapshot(app.path), snapshot(lib.path), snapshot(join(dir, "state")), fake.changes.length];
+    const planned = await call("drop", "hq/foo", "--delete-branches", "--plan");
+    expect(planned).toMatchObject({ exitCode: 0, ok: true });
+    expect(planned.data).toEqual({
+      plan: true,
+      session: { id: "hq/foo", home: "hq", topic: "foo" },
+      state_path: path,
+      keep_worktrees: false,
+      members: [
+        {
+          ...{ id: "app", self: false, adopted: false, repo_path: app.path, worktree_path: paths[0], action: "remove" },
+          worktree: expect.objectContaining({ path: paths[0], status: "clean" }),
+          branch: { name: "foo", action: "delete", merged: true },
+          commands: [["git", "-C", app.path, "worktree", "remove", paths[0]], ["git", "-C", app.path, "branch", "-d", "foo"]],
+          hooks: [expect.objectContaining({ phase: "pre_remove", argv: ["true", paths[0]] })],
+        },
+        expect.objectContaining({ id: "lib", adopted: true, action: "remove", hooks: [] }),
+      ],
+      space: { action: "close", mux: "herdr", id: "sp1", name: "hq/foo" },
+      skip_hooks: false,
+      can_proceed: true,
+      blockers: [],
+    });
+    const shown = await text("drop", "hq/foo", "--plan");
+    expect(shown).toStartWith("Plan: drop session 'hq/foo'\n  app: remove the worktree\n");
+    expect(shown).toContain("\n  lib (adopted): remove the worktree\n");
+    expect(shown).toContain("  space:       hq/foo (herdr, close, and end its terminals)\n");
+    expect([snapshot(app.path), snapshot(lib.path), snapshot(join(dir, "state")), fake.changes.length]).toEqual(before);
+
+    expect(await text("drop", "hq/foo")).toBe(`✔ Dropped session 'hq/foo'
+  app: removed
+    path:             ${paths[0]}
+    branch:           foo (kept)
+    pre_remove hooks:
+      ✔ guard: ok
+  lib (adopted): removed
+    path:   ${paths[1]}
+    branch: foo (kept)
+  space: hq/foo (herdr, closed)
+`);
+    expect([...paths, path].filter((file) => existsSync(file))).toEqual([]);
+    expect(fake.spaces).toEqual([]);
+    expect((await call("drop", "hq/foo")).error.code).toBe("SESSION_NOT_FOUND");
+  });
+
+  test("--keep-worktrees and --no-mux need no multiplexer and no config", async () => {
+    const { fake, callWith, paths, path } = await setUp("keep");
+    const result = await callWith({ BENCH_MUX: undefined, BENCH_CONFIG_DIR: INVALID, BENCH_SESSION_ID: "hq/foo" }, "drop", "--keep-worktrees", "--no-mux");
+    expect(result).toMatchObject({ exitCode: 0, data: { dropped: true, keep_worktrees: true, members: [{ action: "keep", removed: false }, { action: "keep" }], space: { action: "skipped", closed: false } } });
+    expect(existsSync(path)).toBe(false);
+    expect(paths.every((file) => existsSync(file))).toBe(true);
+    expect(fake.spaces).toHaveLength(1);
+  });
+
+  test("refuses flags that contradict each other, and a multiplexer that doesn't answer", async () => {
+    const { fake, call, callWith, path, paths } = await setUp("refuse");
+    for (const argv of [["--keep-worktrees", "--force"], ["--keep-worktrees", "--delete-branches"], ["--keep-worktrees", "--delete-branches", "--force-branches"], ["--keep-worktrees", "--skip-hooks"], ["--force-branches"], ["--no-mux", "--mux", "herdr"]]) {
+      expect(await call("drop", "hq/foo", ...argv)).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    }
+    fake.fail({ ls: { stderr: "no window" } });
+    expect(await call("drop", "hq/foo", "--plan")).toMatchObject({ exitCode: 0, data: { can_proceed: false, space: { action: "unknown" }, blockers: [{ code: "MUX_ERROR", hint: expect.stringContaining("--no-mux") }] } });
+    expect(await call("drop", "hq/foo")).toMatchObject({ exitCode: 1, error: { code: "MUX_ERROR" } });
+    expect([path, ...paths].every((file) => existsSync(file))).toBe(true);
+    fake.fail({});
+    expect((await callWith({ HC_TERMINAL_ID: "t1" }, "drop")).data).toMatchObject({ dropped: true, session: { id: "hq/foo" } });
+  });
+
+  test("from inside its own space and worktree, everything is done before that ends bench", async () => {
+    const { fake, state, env, path, paths } = await setUp("self");
+    fake.fail({ "space.close": { killCaller: true } });
+    const child = Bun.spawn([...benchCommand(), "session", "drop"], { cwd: paths[0], env: { ...env, HC_TERMINAL_ID: "t1" }, stdout: "ignore", stderr: "ignore" });
+    await child.exited;
+    expect(child.signalCode).toBe("SIGKILL");
+    expect(readdirSync(join(state, "locks"))).toEqual([]);
+    expect([path, ...paths].filter((file) => existsSync(file))).toEqual([]);
+    expect(fake.changes.at(-1)).toContain("space.close");
   });
 });
 

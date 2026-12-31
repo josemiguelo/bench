@@ -89,6 +89,11 @@ export class BenchError extends Error {
   }
 }
 
+/** The same error, with more advice after its own. */
+export function addHint({ code, message, hint, details, cause }: BenchError, more: string): BenchError {
+  return new BenchError(code, message, { hint: hint === undefined ? more : `${hint} ${more}`, details, cause });
+}
+
 /** Runs something that can fail, and returns the BenchError instead of throwing it. */
 export async function attempt<T>(work: () => T | Promise<T>): Promise<T | BenchError> {
   try {

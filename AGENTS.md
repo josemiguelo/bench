@@ -41,6 +41,7 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/repos/target.ts` | `--repo` and `--all` lookup |
 | `src/repos/hooks.ts` | Hook trust and placeholder values for a repo |
 | `src/repos/add.ts` | Planning a new worktree together with its hooks |
+| `src/repos/remove.ts` | Planning and removing a worktree together with its hooks |
 | `src/mux/types.ts` | What bench needs from a terminal multiplexer: `MuxConnector` |
 | `src/mux/registry.ts` | The built-in connectors, and choosing one |
 | `src/mux/connectors/` | One file for each multiplexer |
@@ -51,6 +52,7 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/sessions/resolve.ts` | Which session a command is about |
 | `src/sessions/lifecycle.ts` | Opening, closing, and observing home sessions |
 | `src/sessions/members.ts` | Adding repos to a session, and what became of their worktrees |
+| `src/sessions/drop.ts` | Dropping a session with its worktrees and space |
 | `src/sessions/repair.ts` | Bringing a session's file back in line with git and the multiplexer |
 | `src/core/env.ts` | The `Env` type, and dropping git's repo variables |
 | `src/core/files.ts` | Canonical paths, `~` expansion, and safe file reads |
@@ -81,17 +83,18 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - Commands that move branches turn off git settings that stash, squash, or move other branches. Git also overwrites ignored files silently, so check for them first.
 - `bench wt` is pure git. No `src/cli/commands/wt*.ts` file imports from `src/mux/` or a session file. A test checks it.
 - `src/sessions/` combines repos and the multiplexer. It never imports from `src/cli/`, and nothing in `src/mux/` or `src/repos/` imports from it. A test checks it.
-- Only `session add-repo` changes a repo, with the same code as `wt add`. Only home sessions (`open --home`, `add-repo`, `repair`, `close --in`) keep a record. The other forms keep none, and refuse to close a session's space or its last tab.
+- Only `session add-repo` and `session drop` change a repo, with the same code as `wt add` and `wt remove`. Only home sessions (`open --home`, `add-repo`, `repair`, `close --in`, `drop`) keep a record. The other forms keep none, and refuse to close a session's space or its last tab.
 - Closing a space can end bench itself, so save what has to be saved and release the lock first.
 - Session files change only under the session's lock, through `writeSession`. A file bench can't read is a `STATE_ERROR`: never skip it, and never overwrite it.
 - A new session is saved only once its space exists, so a multiplexer that fails leaves none behind.
 - `add-repo` takes the session's lock first, then the repo's, and saves the member before it runs hooks. Never the other way around.
+- `drop` checks every worktree and the space before it changes anything. It takes the session's lock, then those of the repos, saves the session after each removal, and closes the space last, after it deletes the session and releases every lock.
 - `repair` changes nothing but the session's file. It never picks up a worktree by itself; only `add-repo --adopt` does. What it can't read, it keeps and reports.
 - Never guess a session from the current directory or branch. `src/sessions/resolve.ts` has the only rules.
 - Tests use `MockMux` for the rules, and `FakeHerdr` for the Herdr connector. `GIT_ENV` points at programs that don't exist, so no test reaches a real window.
 - `.bench.toml` of a bare repo comes from the worktree git has registered for the default branch, never from a guessed path.
 - Config names repos by their root. A path to a linked worktree is an error.
-- `wt merge` and `wt remove` stop when any home has a problem, because it could protect the branch. Commands that only read, and `wt add`, warn.
+- `wt merge`, `wt remove`, and a `session drop` that removes worktrees stop when any home has a problem, because it could protect the branch. Commands that only read, and `wt add`, warn.
 - An untrusted `.bench.toml` never decides what runs, also not by naming a global layout, and never puts worktrees outside its repo.
 - Guards fail closed. Never skip a hook silently, and never run one from an untrusted `.bench.toml`.
 - `src/mux/` never imports from `src/cli/`. Everything a multiplexer needs, such as its programs, variables, and hints, stays in its file in `src/mux/connectors/`. Only `src/mux/registry.ts` imports those files. A test checks both.

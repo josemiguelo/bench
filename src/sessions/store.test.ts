@@ -3,7 +3,7 @@ import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, s
 import { basename, dirname, join } from "node:path";
 import { lockPath, sessionLockPath, withRepoLock, withSessionLock } from "../core/lock.ts";
 import { makeScratch, writeFiles } from "../testing/git-fixture.ts";
-import { listSessions, parseSessionId, readSession, requireSessions, sessionId, sessionPath, writeSession } from "./store.ts";
+import { deleteSession, listSessions, parseSessionId, readSession, requireSessions, sessionId, sessionPath, writeSession } from "./store.ts";
 import { type SessionRecord, toPublicSession } from "./types.ts";
 
 const scratch = makeScratch("bench-store-");
@@ -82,6 +82,26 @@ describe("files", () => {
     expect(readSession(state, sessionId("hq", "foo"))).toBeUndefined();
     expect(listSessions(state)).toEqual({ sessions: [], unreadable: [] });
     expect(existsSync(state)).toBe(false);
+  });
+
+  test("are deleted, with the directory of a home that has no other", () => {
+    const state = newState();
+    for (const topic of ["one", "two"]) writeSession(state, record("hq", topic));
+    const dir = dirname(sessionPath(state, { home: "hq", topic: "one" }));
+    deleteSession(state, sessionId("hq", "one"));
+    expect(listSessions(state).sessions.map(({ id }) => id)).toEqual(["hq/two"]);
+    deleteSession(state, sessionId("hq", "two"));
+    expect(existsSync(dir)).toBe(false);
+    expect(existsSync(dirname(dir))).toBe(true);
+    // Nothing is left to delete.
+    deleteSession(state, sessionId("hq", "two"));
+    writeSession(state, record("hq", "one"));
+    chmodSync(dir, 0o500);
+    try {
+      expect(() => deleteSession(state, sessionId("hq", "one"))).toThrow(expect.objectContaining({ code: "STATE_ERROR" }));
+    } finally {
+      chmodSync(dir, 0o700);
+    }
   });
 
   test("are listed by id, across homes", () => {
