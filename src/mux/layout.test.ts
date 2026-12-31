@@ -13,7 +13,7 @@ const config: LayoutRequest["config"] = {
     named("global", tab("g")),
     named("flag", tab("f", { command: ["vi"] })),
     named("ai", tab("a", { role: "agent" }), tab("s")),
-    named("literal", tab("agent", { command: ["<agent>", "--in=<agent>"] }), tab("s", { shell: "<agent> | tee log" })),
+    named("literal", tab("agent", { command: ["<agent>", "--in=<agent>"] }), tab("s", { command: ["sh", "-c", "<agent> | tee log"] })),
   ],
 };
 const repo = (layout: NonNullable<LayoutRequest["repo"]>["layout"], trusted = false, source = BENCH) => ({
@@ -61,7 +61,6 @@ describe("which layout", () => {
 describe("trust", () => {
   test.each([
     ["command", { command: ["true"] }],
-    ["shell", { shell: "true" }],
     ["role", { role: "agent" as const }],
   ])("refuses an untrusted repo's own layout with a %s", (_, extra) => {
     const own = { tabs: [tab("plain"), tab("runs", extra)] };
@@ -80,7 +79,7 @@ describe("trust", () => {
 describe("tabs", () => {
   test("leaves <agent> as it is", () => {
     const { tabs } = resolveLayout({ config: { ...config, default_agent: "claude" }, repo: null, layout: "literal" });
-    expect(tabs.map(({ argv }) => argv)).toEqual([["<agent>", "--in=<agent>"], ["zsh", "-c", "<agent> | tee log"]]);
+    expect(tabs.map(({ argv }) => argv)).toEqual([["<agent>", "--in=<agent>"], ["sh", "-c", "<agent> | tee log"]]);
   });
 
   test("keeps a role, without anything to run", () => {

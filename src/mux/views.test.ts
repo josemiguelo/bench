@@ -29,7 +29,7 @@ describe("openSpace", () => {
   const tabs = [
     { name: "agent", argv: ["claude", "a b"], role: null, focus: false },
     { name: "edit", argv: null, role: null, focus: true },
-    { name: "log", argv: ["zsh", "-c", "tail *"], role: null, focus: false },
+    { name: "log", argv: ["sh", "-c", "tail *"], role: null, focus: false },
   ];
   const open = (extra: Partial<SpaceRequest> = {}) => openSpace(mux, { name: "app fix", cwd, tabs, select: true, ...extra });
 
@@ -38,7 +38,7 @@ describe("openSpace", () => {
     expect(mux.changes).toEqual([
       ["createSpace", { name: "app fix", cwd, tab: { name: "agent", argv: ["claude", "a b"] } }],
       ["createTab", { space: "space1", name: "edit", cwd, argv: null }],
-      ["createTab", { space: "space1", name: "log", cwd, argv: ["zsh", "-c", "tail *"] }],
+      ["createTab", { space: "space1", name: "log", cwd, argv: ["sh", "-c", "tail *"] }],
       ["selectSpace", "space1"],
       ["selectTab", "space1", "tab2"],
     ]);

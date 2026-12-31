@@ -55,7 +55,7 @@ hq = "~/hq"
 [layouts.dev]
 tabs = [
   { name = "edit", command = ["vi", "."], focus = true },
-  { name = "logs", shell = "tail -f *.log" },
+  { name = "logs", command = ["sh", "-c", "tail -f *.log"] },
 ]
 
 [repos.fork]
@@ -281,7 +281,7 @@ Layouts:
   dev
     tabs:
       edit: command ["vi", "."] (focus)
-      logs: shell "tail -f *.log"
+      logs: command ["sh", "-c", "tail -f *.log"]
     source: ${VALID}/config.toml
 
 Repos:
@@ -1350,7 +1350,7 @@ describe("sessions", () => {
       "config.toml": `default_layout = "dev"
 default_agent = "claude"
 [layouts.dev]
-tabs = [{ name = "agent", command = ["claude"] }, { name = "logs", shell = "tail *.log", focus = true }]
+tabs = [{ name = "agent", command = ["claude"] }, { name = "logs", command = ["sh", "-c", "tail *.log"], focus = true }]
 [layouts.plain]
 tabs = [{ name = "only" }]
 [repos.app]
@@ -1402,7 +1402,7 @@ ${extra}`,
   layout:      dev (from ${env.BENCH_CONFIG_DIR}/config.toml)
   tabs:
     agent: ["claude"]
-    logs: ["zsh", "-c", "tail *.log"] focus
+    logs: ["sh", "-c", "tail *.log"] focus
   can proceed: ✔ yes
 `);
     fake.fail({ ls: { stderr: "no running window" } });
@@ -1617,16 +1617,15 @@ ${extra}`,
     expect((await call(repo.path, "session", "close", "feature")).data.closed).toBe(true);
   });
 
-  test("open-tab runs what follows --, or a shell line", async () => {
+  test("open-tab runs what follows --, or a plain shell", async () => {
     const { repo, fake, call } = setUp();
     fake.spaces = [{ id: "spA", name: "work", folder: repo.path, tabs: [] }];
     const tab = (...argv: string[]) => call(repo.path, "session", "open-tab", "--space", "work", "--cwd", ".", ...argv);
     const { stdout } = await runIn(repo.path, { ...ENV, ...fake.env }, "session", "open-tab", "--mux", "herdr", "--space", "work", "--cwd", ".", "--name", "x", "--json", "--", "vi", "--help");
     expect(JSON.parse(stdout)).toMatchObject({ ok: true, data: { tab: { action: "created", cwd: repo.path, argv: ["vi", "--help"], terminal: "t1" } } });
-    expect((await tab("--name", "y", "--shell", "ls | wc", "--select")).data.tab).toMatchObject({
-      argv: ["zsh", "-c", "ls | wc"],
-      selected: true,
-    });
+    const line = await runIn(repo.path, { ...ENV, ...fake.env }, "session", "open-tab", "--mux", "herdr", "--space", "work", "--cwd", ".", "--name", "s", "--json", "--", "sh", "-c", "ls | wc");
+    expect(JSON.parse(line.stdout).data.tab.argv).toEqual(["sh", "-c", "ls | wc"]);
+    expect((await tab("--name", "y", "--select")).data.tab).toMatchObject({ argv: null, selected: true });
     expect((await tab("--name", "x")).error.code).toBe("VIEW_EXISTS");
     expect((await tab("--name", "x", "--ensure")).data.tab.action).toBe("reused");
     fake.fail({ "tab.select": { stderr: "gone" } });
@@ -1640,8 +1639,7 @@ ${extra}`,
     expect((await tab("--name", "new", "--plan")).data).toMatchObject({ can_proceed: true, action: "create", space: { id: "spA" }, cwd: repo.path });
     expect(await tab()).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR", message: expect.stringContaining("--name") } });
     expect(await tab("--name=-x")).toMatchObject({ exitCode: 2 });
-    const both = await runIn(repo.path, ENV, "session", "open-tab", "--space", "s", "--name", "n", "--cwd", ".", "--shell", "a", "--", "b");
-    expect(both).toMatchObject({ exitCode: 2, stdout: "" });
+    expect(await tab("--name", "n", "--shell", "ls | wc")).toMatchObject({ exitCode: 2, error: { code: "UNKNOWN_FLAG", message: "Unknown flag '--shell'." } });
     expect(fake.changes).toHaveLength(before);
   });
 

@@ -35,7 +35,7 @@ The first match wins:
 - Names of homes, repos, members, layouts, and agents start with a letter or digit and use only letters, digits, `.`, `_`, and `-`. Quote names that contain a dot: `[layouts."my.layout"]`.
 - Paths are absolute or start with `~/`. `worktree_dir` is the exception: it is relative to the repo, without `..`.
 - Strings can't be empty or blank, except arguments after the first in a command.
-- Commands are lists: the program, then its arguments. bench doesn't pass them through a shell.
+- Commands are lists: the program, then its arguments. bench doesn't pass them through a shell. For pipes, globs, or variables, name one yourself: `["sh", "-c", "tail -f *.log | grep error"]`.
 - `bench config validate` reports every problem in every file at once.
 
 ## Global config
@@ -52,7 +52,7 @@ hq = "~/code/hq"
 [layouts.dev]
 tabs = [
   { name = "edit", command = ["vi", "."], focus = true },
-  { name = "logs", shell = "tail -f *.log | grep -i error" },
+  { name = "logs", command = ["sh", "-c", "tail -f *.log | grep -i error"] },
   { name = "terminal" },
 ]
 
@@ -294,11 +294,10 @@ Each tab:
 | --- | --- | --- | --- |
 | `name` | string | required | Tab title |
 | `command` | command | none | Program to run, without a shell |
-| `shell` | string | none | Command line for `zsh -c`, for pipes and globs |
 | `role` | string | none | `"agent"` marks the tab for the agent. At most one per layout |
 | `focus` | boolean | `false` | Whether the tab starts focused. At most one per layout |
 
-A tab sets at most one of `command`, `shell`, and `role`. With none of them, it is a plain shell.
+A tab sets `command`, `role`, or neither. With neither, it is a plain shell.
 
 Only `role` makes a tab the agent's tab. Its name never does. bench can't launch such a tab yet: [`session open`](sessions.md#which-layout) stops with `NOT_IMPLEMENTED`.
 

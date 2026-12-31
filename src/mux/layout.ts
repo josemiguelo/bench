@@ -78,15 +78,10 @@ function chooseLayout(
   });
 }
 
-function runsSomething({ command, shell, role }: TabConfig): boolean {
-  return command !== undefined || shell !== undefined || role !== undefined;
+function runsSomething({ command, role }: TabConfig): boolean {
+  return command !== undefined || role !== undefined;
 }
 
-function resolveTab({ name, command, shell, role, focus }: TabConfig): ViewTab {
-  const argv = command ?? (shell === undefined ? null : shellArgv(shell));
-  return { name, argv, role: role ?? null, focus };
-}
-
-export function shellArgv(line: string): string[] {
-  return ["zsh", "-c", line];
+function resolveTab({ name, command, role, focus }: TabConfig): ViewTab {
+  return { name, argv: command ?? null, role: role ?? null, focus };
 }

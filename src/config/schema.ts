@@ -17,11 +17,10 @@ export interface HookConfig {
 export const TAB_ROLES = ["agent"] as const;
 export type TabRole = (typeof TAB_ROLES)[number];
 
-/** Sets at most one of command, shell, and role. */
+/** Sets command, role, or neither. */
 export interface TabConfig {
   name: string;
   command?: string[];
-  shell?: string;
   role?: TabRole;
   focus: boolean;
 }
@@ -234,14 +233,11 @@ function parseLayout(reader: TableReader): Layout {
     tab.require("name");
     const name = tab.string("name");
     const command = tab.argv("command");
-    const shell = tab.string("shell");
     const roleName = tab.string("role");
     const role = TAB_ROLES.find((known) => known === roleName);
     const focus = tab.boolean("focus") ?? false;
-    const uses = ["command", "shell", "role"].filter((key) => tab.has(key));
-    if (uses.length > 1) {
-      const names = uses.length === 2 ? `both ${uses.join(" and ")}` : "command, shell, and role";
-      reader.report("tabs", `sets ${names}; keep one`, index);
+    if (tab.has("command") && tab.has("role")) {
+      reader.report("tabs", "sets both command and role; keep one", index);
     }
     if (roleName !== undefined && role === undefined) {
       tab.report("role", `must be ${TAB_ROLES.map((known) => `'${known}'`).join(" or ")}`);
@@ -257,7 +253,7 @@ function parseLayout(reader: TableReader): Layout {
       focused = tab.path;
     }
     tab.rejectUnknown();
-    if (name !== undefined) tabs.push(defined({ name, command, shell, role, focus }));
+    if (name !== undefined) tabs.push(defined({ name, command, role, focus }));
   }
   reader.rejectUnknown();
   return { tabs };

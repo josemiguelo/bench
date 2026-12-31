@@ -64,7 +64,7 @@ The first match wins:
 - bench reads the repo's config from its root, not from the worktree. A branch can't bring its own layout.
 - `--cwd` uses the config of the repo the directory is in, if there is one.
 
-**Commands.** `command` runs without a shell. `shell` runs with `zsh -c`, so it needs zsh. A tab with neither, and without a `role`, is a plain shell.
+**Commands.** `command` runs directly, without a shell. For pipes and globs, name the shell: `command = ["sh", "-c", "tail -f *.log | grep error"]`. A tab without a `command` or `role` is a plain shell.
 
 **Roles.** `role = "agent"` marks the tab for the agent. bench can't launch it yet, and never opens a plain shell instead: `open` stops with `NOT_IMPLEMENTED` before it asks the multiplexer anything. `--plan` still shows the layout, with that error as a blocker.
 
@@ -76,14 +76,14 @@ The first match wins:
 
 ```sh
 bench session open-tab --space app --name logs --cwd . -- tail -f app.log
-bench session open-tab --space app --name logs --cwd . --shell 'tail -f *.log | grep error'
+bench session open-tab --space app --name logs --cwd . -- sh -c 'tail -f *.log | grep error'
 ```
 
 | Flag | Effect |
 | --- | --- |
 | `--space` | Id or name of the space. bench tries the id first |
 | `--name`, `--cwd` | Name of the tab, and the directory it starts in |
-| `--shell`, or `-- <args>...` | What to run. Without either, a plain shell |
+| `-- <args>...` | What to run, directly and without a shell. Without it, a plain shell |
 | `--select` | Shows the tab. Otherwise it opens in the background |
 | `--ensure` | Uses a tab that already has this name. Otherwise that is `VIEW_EXISTS`. bench doesn't check what runs in it |
 

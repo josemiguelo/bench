@@ -4,7 +4,7 @@ import { BenchError } from "../../core/errors.ts";
 import { canonicalPath, canonicalPrefix, expandTilde, homeDir } from "../../core/files.ts";
 import { findRepo, type RepoLocation } from "../../git/repo.ts";
 import { listRegistered, type RegisteredWorktree } from "../../git/worktrees.ts";
-import { resolveLayout, shellArgv } from "../../mux/layout.ts";
+import { resolveLayout } from "../../mux/layout.ts";
 import type { MuxConnector } from "../../mux/types.ts";
 import { type CloseRequest, closeSpace, closeTab, openTab, planClose, planCloseTab, planTab } from "../../mux/views.ts";
 import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
@@ -123,7 +123,6 @@ export const sessionOpenTab = defineCommand({
     space: { type: "value", valueName: "id|name", summary: "Space to open the tab in" },
     name: { type: "value", valueName: "tab", summary: "Name of the tab" },
     cwd: { type: "value", valueName: "dir", summary: "Directory the tab starts in" },
-    shell: { type: "value", valueName: "command", summary: "Run this line with zsh. Without it, run what follows '--', or a plain shell" },
     select: { type: "boolean", summary: "Show the tab" },
     ensure: { type: "boolean", summary: "Use a tab that already has this name" },
     ...MUX_FLAGS,
@@ -134,14 +133,11 @@ export const sessionOpenTab = defineCommand({
   passthrough: true,
   async run(input): Promise<CommandResult> {
     const { flags, passthrough, style } = input;
-    if (flags.shell !== undefined && passthrough.length > 0) {
-      throw new BenchError("USAGE_ERROR", "You can't use '--shell' together with a command after '--'.", { hint: "Keep one of them." });
-    }
     const space = required("space", flags.space);
     const name = checkName(required("name", flags.name));
     const cwd = existingDirectory(input, required("cwd", flags.cwd));
     if (passthrough[0] === "") throw new BenchError("USAGE_ERROR", "The command after '--' has no program.");
-    const argv = flags.shell !== undefined ? shellArgv(flags.shell) : passthrough.length > 0 ? [...passthrough] : null;
+    const argv = passthrough.length > 0 ? [...passthrough] : null;
     const request = { space, name, cwd, argv, select: flags.select, ensure: flags.ensure };
     const mux = chooseMux(input, openGlobalConfig(input));
     const details: Field[] = [
