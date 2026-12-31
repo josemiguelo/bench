@@ -1,16 +1,18 @@
 import { type Layer, memberRefs, mergeLayers, type Origins, type ProtectedRefs, unionProtectedRefs } from "../config/layers.ts";
 import { configError, type GlobalConfig, type NamedRepo } from "../config/load.ts";
 import {
+  DEFAULTS,
   HOOK_PHASES,
   type HomeConfig,
   type HookConfig,
   type HookPhase,
   type Layout,
   type MemberConfig,
+  type MergeStrategy,
   type RepoSettings,
 } from "../config/schema.ts";
 import { formatIssue } from "../core/errors.ts";
-import { isRepoPath, readSymbolicBranch, type RepoLocation, repoName } from "../git/repo.ts";
+import { isRepoPath, readRemoteHead, readSymbolicBranch, type RepoLocation, repoName } from "../git/repo.ts";
 import {
   describeOverrides,
   findEntry,
@@ -21,8 +23,9 @@ import {
   type Workspace,
 } from "./workspace.ts";
 
-/** Where the default branch comes from. `config` is the global config, `repo` is .bench.toml. */
-export type DefaultBranchSource = "config" | "repo" | "origin/HEAD" | "HEAD" | "unknown";
+/** Where the default branch comes from. `config` is the global config, `repo` is .bench.toml,
+ * and `remote/HEAD` is the HEAD of the repo's `remote`. */
+export type DefaultBranchSource = "config" | "repo" | "remote/HEAD" | "HEAD" | "unknown";
 
 /** A home's view of a member repo. */
 export type Membership = { home: string } & Omit<MemberConfig, "path">;
@@ -41,8 +44,10 @@ export interface ResolvedRepo {
   /** The default branch, plus what [repos.<name>], .bench.toml, and any home protect. */
   protected_refs: string[];
   protected_ref_origins: ProtectedRefs["protected_ref_origins"];
-  /** Where new worktrees go, relative to the repo. Undefined when no layer sets it. */
+  /** Where new worktrees go. Undefined when no layer sets it. */
   worktree_dir?: string;
+  remote: string;
+  merge_strategy: MergeStrategy;
   layout?: string | Layout;
   default_agent?: string;
   hooks: Record<HookPhase, HookConfig[]>;
@@ -91,7 +96,8 @@ export async function applyLayers(
   ]);
   // Protected refs add up instead, so protected_ref_origins covers them.
   delete origins.protected_refs;
-  const defaultBranch = await resolveDefaultBranch(git, location, settings, origins.default_branch === benchSource);
+  const { remote, merge_strategy } = { ...DEFAULTS, ...settings };
+  const defaultBranch = await resolveDefaultBranch(git, location, remote, settings, origins.default_branch === benchSource);
 
   return {
     name: nameRepo(location, homes, entry),
@@ -107,6 +113,8 @@ export async function applyLayers(
       ...memberships.flatMap(memberRefs),
     ]),
     worktree_dir: settings.worktree_dir,
+    remote,
+    merge_strategy,
     layout: settings.layout,
     default_agent: config.default_agent,
     hooks: Object.fromEntries(HOOK_PHASES.map((phase) => [phase, settings.hooks?.[phase] ?? []])) as ResolvedRepo["hooks"],
@@ -117,9 +125,9 @@ export async function applyLayers(
   };
 }
 
-function globalLayer({ worktree_dir, default_layout, origins }: GlobalConfig): Layer {
+function globalLayer({ worktree_dir, remote, merge_strategy, default_layout, origins }: GlobalConfig): Layer {
   return {
-    settings: { worktree_dir, layout: default_layout },
+    settings: { worktree_dir, remote, merge_strategy, layout: default_layout },
     source: { ...origins, layout: origins.default_layout },
   };
 }
@@ -127,14 +135,15 @@ function globalLayer({ worktree_dir, default_layout, origins }: GlobalConfig): L
 async function resolveDefaultBranch(
   git: Workspace["git"],
   location: RepoLocation,
+  remote: string,
   settings: RepoSettings,
   fromBenchFile: boolean,
 ): Promise<Pick<ResolvedRepo, "default_branch" | "default_branch_source">> {
   if (settings.default_branch !== undefined) {
     return { default_branch: settings.default_branch, default_branch_source: fromBenchFile ? "repo" : "config" };
   }
-  const remote = await readSymbolicBranch(git, location, "refs/remotes/origin/HEAD", "refs/remotes/origin/");
-  if (remote !== null) return { default_branch: remote, default_branch_source: "origin/HEAD" };
+  const published = await readRemoteHead(git, location, remote);
+  if (published !== null) return { default_branch: published, default_branch_source: "remote/HEAD" };
   const head = await readSymbolicBranch(git, location, "HEAD", "refs/heads/");
   if (head !== null) return { default_branch: head, default_branch_source: "HEAD" };
   return { default_branch: null, default_branch_source: "unknown" };

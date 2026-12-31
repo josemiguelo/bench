@@ -18,7 +18,7 @@ function newRepo(branch = "main"): RepoFixture {
 
 function configOf(fixture: RepoFixture, overrides: Partial<InventoryRepo> = {}): InventoryRepo {
   const location = { root: fixture.path, common_dir: fixture.path, bare: true, worktree: null };
-  return { location, default_branch: "main", protected_refs: ["main"], ...overrides };
+  return { location, default_branch: "main", remote: "origin", protected_refs: ["main"], ...overrides };
 }
 
 async function byHandle(repo: InventoryRepo, git: Git = runner): Promise<Record<string, Worktree>> {
@@ -125,11 +125,11 @@ describe("comparisons", () => {
     const { main, feature } = await byHandle(configOf(fixture));
     expect(first).not.toBe(second);
     expect(feature).toMatchObject({
-      vs_origin_default: { ref: "origin/main", status: "ok", ahead: 2, behind: 1 },
+      vs_remote_default: { ref: "origin/main", status: "ok", ahead: 2, behind: 1 },
       vs_local_default: { ref: "main", status: "ok", ahead: 2, behind: 2 },
     });
     expect(main).toMatchObject({
-      vs_origin_default: { status: "ok", ahead: 1, behind: 0 },
+      vs_remote_default: { status: "ok", ahead: 1, behind: 0 },
       vs_local_default: { status: "ok", ahead: 0, behind: 0 },
     });
   });
@@ -137,7 +137,7 @@ describe("comparisons", () => {
   test("a missing ref is unknown, not 0", async () => {
     const fixture = newRepo();
     const { main } = await byHandle(configOf(fixture));
-    expect(main?.vs_origin_default).toEqual({
+    expect(main?.vs_remote_default).toEqual({
       ref: "origin/main",
       status: "unknown",
       reason: "origin/main doesn't exist",
@@ -187,7 +187,7 @@ describe("worktree state", () => {
       is_default: true,
       is_protected: true,
       status: "clean",
-      vs_origin_default: { ref: "origin/main", status: "unknown", reason: "origin/main doesn't exist" },
+      vs_remote_default: { ref: "origin/main", status: "unknown", reason: "origin/main doesn't exist" },
       vs_local_default: { ref: "main", status: "ok", ahead: 0, behind: 0 },
     });
     expect(feature).toMatchObject({ is_default: false, is_protected: false });
@@ -237,6 +237,14 @@ describe("worktree state", () => {
     expect((await byHandle(configOf(fixture)))["a  b"]).toMatchObject({ path, branch: "spaced", status: "clean" });
   });
 
+  test("compares with the configured remote", async () => {
+    const fixture = newRepo();
+    git(fixture.path, "update-ref", "refs/remotes/upstream/main", git(fixture.path, "rev-parse", "main~1"));
+    const { main } = await byHandle(configOf(fixture, { remote: "upstream" }));
+    expect(main?.vs_remote_default).toEqual({ ref: "upstream/main", status: "ok", ahead: 1, behind: 0 });
+    expect((await byHandle(configOf(fixture))).main?.vs_remote_default).toMatchObject({ ref: "origin/main", status: "unknown" });
+  });
+
   test("a fork uses the configured default branch, not origin/HEAD", async () => {
     const fixture = newRepo("main");
     const upstream = git(fixture.path, "rev-parse", "main");
@@ -250,12 +258,12 @@ describe("worktree state", () => {
     expect(custom).toMatchObject({
       is_default: true,
       is_protected: true,
-      vs_origin_default: { ref: "origin/custom", status: "ok", ahead: 0, behind: 0 },
+      vs_remote_default: { ref: "origin/custom", status: "ok", ahead: 0, behind: 0 },
     });
     expect(main).toMatchObject({
       is_default: false,
       is_protected: true,
-      vs_origin_default: { ref: "origin/custom", status: "ok", ahead: 0, behind: 1 },
+      vs_remote_default: { ref: "origin/custom", status: "ok", ahead: 0, behind: 1 },
     });
   });
 });
@@ -295,7 +303,7 @@ describe("normal clones", () => {
     git(path, "worktree", "add", "--quiet", "-b", "side", join(scratch, "normal-side"));
     writeFiles(path, { "b.txt": "" });
     const location = await openRepo(runner, path);
-    const worktrees = await listWorktrees(runner, { location, default_branch: "main", protected_refs: [] });
+    const worktrees = await listWorktrees(runner, { location, default_branch: "main", remote: "origin", protected_refs: [] });
     expect(worktrees).toMatchObject([
       { handle: "normal", path, is_main: true, branch: "main", status: "dirty" },
       { handle: "normal-side", is_main: false, branch: "side", status: "clean" },
@@ -308,7 +316,7 @@ describe("normal clones", () => {
     git(outer, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", newRepo().path, "sub");
     const location = await openRepo(runner, join(outer, "sub"));
     expect(location).toMatchObject({ root: join(outer, "sub"), bare: false });
-    const [main] = await listWorktrees(runner, { location, default_branch: null, protected_refs: [] });
+    const [main] = await listWorktrees(runner, { location, default_branch: null, remote: "origin", protected_refs: [] });
     expect(main).toMatchObject({ handle: "sub", path: join(outer, "sub"), status: "clean" });
   });
 });
@@ -318,7 +326,7 @@ describe("repo without worktrees or a default branch", () => {
     const path = join(scratch, "empty.git");
     git(scratch, "init", "--quiet", "--bare", path);
     const location = await openRepo(runner, path);
-    expect(await listWorktrees(runner, { location, default_branch: "main", protected_refs: [] })).toEqual([]);
+    expect(await listWorktrees(runner, { location, default_branch: "main", remote: "origin", protected_refs: [] })).toEqual([]);
   });
 
   test("an unknown default branch makes comparisons unknown, and matches no worktree", async () => {
@@ -326,7 +334,7 @@ describe("repo without worktrees or a default branch", () => {
     git(fixture.path, "worktree", "add", "--quiet", "--detach", fixture.worktree("loose"), "main");
     for (const worktree of await listWorktrees(runner, configOf(fixture, { default_branch: null }))) {
       const comparison = { ref: null, status: "unknown", reason: "the default branch is unknown" };
-      expect(worktree).toMatchObject({ is_default: false, vs_origin_default: comparison, vs_local_default: comparison });
+      expect(worktree).toMatchObject({ is_default: false, vs_remote_default: comparison, vs_local_default: comparison });
     }
   });
 

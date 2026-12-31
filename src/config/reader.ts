@@ -83,18 +83,12 @@ export class TableReader {
     return paths?.filter((path) => path !== undefined);
   }
 
-  /** A path inside a repo. */
-  relativePath(key: string): string | undefined {
-    const path = this.string(key);
-    if (path === undefined) return undefined;
-    if (isAbsolute(path) || path === "~" || path.startsWith("~/")) {
-      this.report(key, "must be relative to the repo");
-    } else if (path.split("/").includes("..")) {
-      this.report(key, "can't contain '..'");
-    } else {
-      return path;
-    }
-    return undefined;
+  /** One of a fixed set of words. */
+  choice<T extends string>(key: string, choices: readonly T[]): T | undefined {
+    const value = this.string(key);
+    const choice = choices.find((known) => known === value);
+    if (value !== undefined && choice === undefined) this.report(key, `must be ${choices.map((known) => `'${known}'`).join(" or ")}`);
+    return choice;
   }
 
   boolean(key: string): boolean | undefined {

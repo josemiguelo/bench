@@ -5,14 +5,14 @@ import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
 import { type KnownRepo, listKnownRepos, locateTarget } from "../../repos/target.ts";
 import { openNamedRepo } from "../../repos/workspace.ts";
 import { defineCommand } from "../command.ts";
-import { formatBlock, formatLocated, formatStyledIssue, formatTable, plural, withOrigin } from "../format.ts";
+import { branchSource, formatBlock, formatLocated, formatStyledIssue, formatTable, plural, withOrigin } from "../format.ts";
 import type { Style } from "../style.ts";
 import { CONFIG_FLAGS, homeWarnings, type OpenedWorkspace, openWorkspace, REPO_FLAGS } from "./shared.ts";
 
 /** What `wt` commands report about a repo. */
 export type RepoSummary = Pick<
   ResolvedRepo,
-  "name" | "path" | "bare" | "trusted" | "bench_file" | "default_branch" | "default_branch_source"
+  "name" | "path" | "bare" | "trusted" | "bench_file" | "default_branch" | "default_branch_source" | "remote"
 >;
 
 type ListedRepo = RepoSummary & { worktrees: Worktree[] };
@@ -122,8 +122,8 @@ async function capture<T extends object>({ name, path }: KnownRepo, read: () => 
 }
 
 export function summarize(repo: ResolvedRepo): RepoSummary {
-  const { name, path, bare, trusted, bench_file, default_branch, default_branch_source } = repo;
-  return { name, path, bare, trusted, bench_file, default_branch, default_branch_source };
+  const { name, path, bare, trusted, bench_file, default_branch, default_branch_source, remote } = repo;
+  return { name, path, bare, trusted, bench_file, default_branch, default_branch_source, remote };
 }
 
 function formatRepo(style: Style, repo: ListedRepo | FailedRepo): string {
@@ -138,13 +138,13 @@ function formatRepo(style: Style, repo: ListedRepo | FailedRepo): string {
   }
   const intro = `${title}\n  ${style.label("default branch:")} ${formatDefaultBranch(style, repo)}`;
   if (repo.worktrees.length === 0) return `${intro}\n  ${style.dim("No worktrees.")}`;
-  const versus = repo.default_branch === null ? "VS origin default" : `VS origin/${repo.default_branch}`;
+  const versus = repo.default_branch === null ? `VS ${repo.remote} default` : `VS ${repo.remote}/${repo.default_branch}`;
   const headers = ["NAME", "BRANCH", "STATUS", versus, "FLAGS", "PATH"].map(style.section);
   const rows = repo.worktrees.map((worktree) => [
     worktree.handle,
     worktree.branch ?? style.dim("-"),
     STATUS_ROLES[worktree.status](style),
-    formatComparison(style, worktree.vs_origin_default),
+    formatComparison(style, worktree.vs_remote_default),
     formatFlags(style, worktree),
     style.dim(worktree.path),
   ]);
@@ -154,7 +154,7 @@ function formatRepo(style: Style, repo: ListedRepo | FailedRepo): string {
 function formatDefaultBranch(style: Style, repo: RepoSummary): string {
   if (repo.default_branch === null) return style.warn("unknown");
   const source = { config: "global config", repo: repo.bench_file, unknown: "unknown" } as Record<string, string | null>;
-  return withOrigin(style, style.accent(repo.default_branch), source[repo.default_branch_source] ?? repo.default_branch_source);
+  return withOrigin(style, style.accent(repo.default_branch), source[repo.default_branch_source] ?? branchSource(repo));
 }
 
 function formatFlags(style: Style, worktree: Worktree): string {
@@ -204,7 +204,7 @@ function formatWorktree(style: Style, repo: RepoSummary, worktree: Worktree): st
     ["ref", worktree.ref ?? none],
     ["head_oid", worktree.head_oid ?? none],
     ["status", formatStatus(style, worktree)],
-    [`vs ${worktree.vs_origin_default.ref ?? "origin default"}`, compared(worktree.vs_origin_default)],
+    [`vs ${worktree.vs_remote_default.ref ?? `${repo.remote} default`}`, compared(worktree.vs_remote_default)],
     [`vs ${worktree.vs_local_default.ref ?? "local default"}`, compared(worktree.vs_local_default)],
     ["main worktree", yesNo(worktree.is_main, style.bold)],
     ["default", yesNo(worktree.is_default, style.accent)],

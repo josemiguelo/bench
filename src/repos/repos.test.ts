@@ -158,13 +158,51 @@ describe("default branch", () => {
     expect(await branch()).toEqual(["trunk", "HEAD"]);
     repo.setOrigin("upstream", git(repo.path, "rev-parse", "trunk"));
     git(repo.path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/upstream");
-    expect(await branch()).toEqual(["upstream", "origin/HEAD"]);
+    expect(await branch()).toEqual(["upstream", "remote/HEAD"]);
     expect(await branch(`[repos.x]\npath = "${repo.path}"\ndefault_branch = "mine"`)).toEqual(["mine", "config"]);
 
     git(repo.path, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
     git(repo.path, "update-ref", "--no-deref", "HEAD", git(repo.path, "rev-parse", "trunk"));
     expect(await branch()).toEqual([null, "unknown"]);
     expect((await resolve(open(repo.path))).protected_refs).toEqual([]);
+  });
+});
+
+describe("remote", () => {
+  const publish = (repo: RepoFixture, remote: string, branch: string) => {
+    git(repo.path, "update-ref", `refs/remotes/${remote}/${branch}`, "HEAD");
+    git(repo.path, "symbolic-ref", `refs/remotes/${remote}/HEAD`, `refs/remotes/${remote}/${branch}`);
+  };
+
+  test("names the HEAD that gives the default branch", async () => {
+    const repo = newRepo();
+    publish(repo, "origin", "from-origin");
+    publish(repo, "upstream", "from-upstream");
+    const entry = `[repos.x]\npath = "${repo.path}"\n`;
+    expect(await resolve(open(repo.path))).toMatchObject({ remote: "origin", merge_strategy: "ff-only", default_branch: "from-origin", origins: {} });
+    for (const config of ['remote = "upstream"', `${entry}remote = "upstream"`]) {
+      const workspace = open(repo.path, config);
+      expect(await resolve(workspace)).toMatchObject({
+        remote: "upstream",
+        default_branch: "from-upstream",
+        default_branch_source: "remote/HEAD",
+        origins: { remote: workspace.config.files[0]! },
+      });
+    }
+    commitBench(repo, "main", 'remote = "upstream"\nmerge_strategy = "rebase"');
+    const file = join(repo.worktree("main"), ".bench.toml");
+    const resolved = await resolve(open(repo.worktree("main"), `${entry}remote = "origin"`));
+    expect(resolved).toMatchObject({ remote: "upstream", merge_strategy: "rebase", default_branch: "from-upstream", origins: { remote: file, merge_strategy: file } });
+    expect(resolved.warnings).toEqual([expect.stringContaining(`remote in ${file} overrides [repos.x]`)]);
+  });
+
+  test("leads a bare root to its .bench.toml", async () => {
+    const repo = newRepo();
+    writeFileSync(join(repo.add("next", "main"), ".bench.toml"), 'worktree_dir = "found"');
+    publish(repo, "upstream", "next");
+    expect((await resolve(open(repo.path))).worktree_dir).toBeUndefined();
+    expect((await resolve(open(repo.path, 'remote = "upstream"'))).worktree_dir).toBe("found");
+    expect((await resolve(open(repo.path, `[repos.x]\npath = "${repo.path}"\nremote = "upstream"`))).worktree_dir).toBe("found");
   });
 });
 

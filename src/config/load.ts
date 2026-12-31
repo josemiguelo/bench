@@ -9,6 +9,7 @@ import {
   type GlobalFile,
   type HomePointer,
   type MemberConfig,
+  type MergeStrategy,
   type NamedLayout,
   parseBenchFile,
   parseGlobalFile,
@@ -18,7 +19,7 @@ import {
 /** Global config files, in merge order: later ones win. */
 const GLOBAL_FILES = ["config.toml", "config.local.toml"];
 
-const SCALARS = ["worktree_dir", "default_layout", "default_agent", "mux"] as const;
+const SCALARS = ["worktree_dir", "remote", "merge_strategy", "default_layout", "default_agent", "mux"] as const;
 
 /** A [repos.<name>] entry, with both files merged. */
 export interface NamedRepo extends Omit<RepoSettings, "protected_refs">, ProtectedRefs {
@@ -37,6 +38,8 @@ export interface GlobalConfig {
   files: string[];
   /** Where new worktrees go. Only `wt add` needs it. */
   worktree_dir?: string;
+  remote?: string;
+  merge_strategy?: MergeStrategy;
   default_layout?: string;
   default_agent?: string;
   /** The terminal multiplexer for sessions. */

@@ -1,6 +1,7 @@
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { BenchError } from "../core/errors.ts";
+import { describeReadError, readOptionalFile } from "../core/files.ts";
 import { describeGitFailure, type Git } from "./exec.ts";
 import { checkBranchName, gitCommand, isAncestor, resolveCommit, runCommand } from "./mutate.ts";
 import type { RepoLocation } from "./repo.ts";
@@ -12,8 +13,11 @@ import { gitIn, type InventoryRepo, inspectWorktree, type RegisteredWorktree } f
 export interface MergeRequest {
   /** Defaults to the repo's default branch. */
   into: string | undefined;
-  ff_only: boolean;
+  strategy: MergeStrategy;
 }
+
+/** What to do when the target has commits the branch doesn't have: refuse, or rebase the branch first. */
+export type MergeStrategy = "ff-only" | "rebase";
 
 export interface Commit {
   oid: string;
@@ -21,6 +25,7 @@ export interface Commit {
 }
 
 export interface MergePlan {
+  strategy: MergeStrategy;
   source: { handle: string; path: string; branch: string; oid: string };
   /** `worktree` is null when the target branch isn't checked out. */
   target: { branch: string; oid: string; worktree: string | null };
@@ -31,9 +36,9 @@ export interface MergePlan {
   commits: Commit[];
   /** Changes in the target's worktree that the merge doesn't touch. */
   unrelated_target_changes: string[];
-  /** Null when there is nothing to rebase. */
+  /** Null when there is nothing to rebase, or bench refuses to. */
   rebase: string[] | null;
-  /** Null when there is nothing to merge. */
+  /** Null when there is nothing to merge, or it needs a rebase bench refuses. After a rebase, plan again before running it. */
   advance: string[] | null;
   blockers: BenchError[];
   warnings: string[];
@@ -45,7 +50,7 @@ export async function planMerge(
   repo: InventoryRepo,
   registered: readonly RegisteredWorktree[],
   from: RegisteredWorktree,
-  { into, ff_only }: MergeRequest,
+  { into, strategy }: MergeRequest,
 ): Promise<MergePlan> {
   const { location, default_branch } = repo;
   const target = into ?? default_branch;
@@ -85,6 +90,7 @@ export async function planMerge(
 
   const holders = registered.filter((candidate) => candidate.branch === target);
   const plan: MergePlan = {
+    strategy,
     source: { handle: from.handle, path: from.path, branch, oid: sourceOid },
     target: { branch: target, oid: targetOid, worktree: holders[0]?.path ?? null },
     already_up_to_date: await ancestry(git, location, sourceOid, targetOid),
@@ -102,10 +108,16 @@ export async function planMerge(
   const { commits, merges } = await listCommits(git, location, targetOid, sourceOid);
   plan.commits = commits;
   const incoming = await changedPaths(git, location, targetOid, sourceOid);
-  if (plan.needs_rebase && ff_only) {
+  if (plan.needs_rebase && strategy === "ff-only") {
     blockers.push(
       new BenchError("NOT_FAST_FORWARD", `'${target}' has commits that '${branch}' doesn't have.`, {
-        hint: "Leave out '--ff-only' to let bench rebase the branch first.",
+        hint: "Pass '--rebase' to rebase first, or set merge_strategy = \"rebase\" in your config.",
+      }),
+    );
+  } else if (plan.needs_rebase && repo.protected_refs.includes(branch)) {
+    blockers.push(
+      new BenchError("PROTECTED_REF", `'${branch}' is a protected branch, so bench won't rebase it.`, {
+        hint: `Bring it up to date with '${target}' yourself, then merge again.`,
       }),
     );
   } else if (plan.needs_rebase) {
@@ -115,8 +127,12 @@ export async function planMerge(
     }
     // Git overwrites ignored files without a word when a commit brings a file with the same path.
     const arriving = await changedPaths(git, location, sourceOid, targetOid);
-    const status = worktree.status === "unknown" ? null : await readChanges(git, from.path);
-    const paths = status === null || "reason" in status ? [] : ignoredCollisions(from.path, status.ignored, arriving);
+    const status = worktree.status === "unknown" ? { reason: worktree.status_reason } : await readChanges(git, from.path);
+    const paths = "reason" in status ? [] : ignoredCollisions(from.path, status.ignored, arriving);
+    if ("reason" in status) {
+      const message = `bench can't check for ignored files in ${from.path} that the rebase would overwrite: ${status.reason}.`;
+      blockers.push(new BenchError("DIRTY_WORKTREE", message));
+    }
     if (paths.length > 0) {
       blockers.push(
         new BenchError("DIRTY_WORKTREE", `The rebase would overwrite ignored files in ${from.path}.`, {
@@ -127,7 +143,7 @@ export async function planMerge(
     }
   }
 
-  plan.advance = advanceCommand(location, plan);
+  if (!plan.needs_rebase || plan.rebase !== null) plan.advance = advanceCommand(location, plan);
   if (holders.length > 1) {
     const paths = holders.map(({ path }) => path).join(", ");
     blockers.push(new BenchError("GIT_ERROR", `'${target}' is checked out in more than one worktree: ${paths}.`));
@@ -145,6 +161,7 @@ export async function rebaseSource(git: Git, { source, target, rebase }: MergePl
 
   const unmerged = await gitIn(git, source.path, ["diff", "--name-only", "--no-relative", "--diff-filter=U", "-z"]);
   const paths = splitNul(unmerged.stdout);
+  // When bench can't tell, it tries to undo the rebase, and reports it if that fails.
   const started = (await rebasedBranch(git, source.path)) !== null;
   if (started) {
     const abort = await runCommand(git, ["git", "-C", source.path, "rebase", "--abort"], "undo the rebase");
@@ -188,10 +205,12 @@ function rebaseCommand(path: string, targetRef: string): string[] {
 }
 
 /** Both forms only move the target forward, and only from the commit bench checked. */
-function advanceCommand(location: RepoLocation, { source, target }: MergePlan): string[] {
+function advanceCommand(location: RepoLocation, { source, target, rebase }: MergePlan): string[] {
   const [sourceRef, targetRef] = [`refs/heads/${source.branch}`, `refs/heads/${target.branch}`];
   if (target.worktree === null) {
-    return gitCommand(location, "update-ref", "-m", `merge ${source.branch}: Fast-forward`, targetRef, sourceRef, target.oid);
+    // The rebase gives the commit a new ID. bench plans again after it, and then names the exact commit.
+    const commit = rebase === null ? source.oid : sourceRef;
+    return gitCommand(location, "update-ref", "-m", `merge ${source.branch}: Fast-forward`, targetRef, commit, target.oid);
   }
   const safe = ["--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore"];
   return ["git", "-C", target.worktree, "merge", ...safe, sourceRef];
@@ -242,28 +261,39 @@ async function checkNotInUse(
   target: string,
   blockers: BenchError[],
 ): Promise<void> {
-  for (const { path } of registered.filter(({ detached, exists }) => detached && exists)) {
-    if ((await rebasedBranch(git, path)) !== target) continue;
+  for (const { path, exists } of registered.filter(({ detached }) => detached)) {
+    const branch = exists ? await rebasedBranch(git, path) : { reason: "the directory is missing" };
+    if (branch !== null && typeof branch === "object") {
+      const message = `bench can't tell if '${target}' is in the middle of a rebase or bisect in ${path}: ${branch.reason}.`;
+      const hint = exists ? "Check that worktree with 'git status'." : "Restore the directory, or run 'git worktree prune'.";
+      blockers.push(new BenchError("DIRTY_TARGET", message, { hint }));
+    }
+    if (branch !== target) continue;
     blockers.push(
       new BenchError("DIRTY_TARGET", `'${target}' is in the middle of a rebase or bisect in ${path}.`, { hint: "Finish that first." }),
     );
   }
 }
 
-/** The branch a rebase or bisect in this worktree goes back to. Null when there is none. */
-async function rebasedBranch(git: Git, path: string): Promise<string | null> {
+/** The branch a rebase or bisect in this worktree goes back to. Null when there is none, or a reason when bench can't tell. */
+async function rebasedBranch(git: Git, path: string): Promise<string | null | { reason: string }> {
   const result = await gitIn(git, path, ["rev-parse", "--absolute-git-dir"]);
-  if (!result.ok) return null;
+  if (!result.ok) return { reason: describeGitFailure(result) };
   const dir = result.stdout.replace(/\n$/, "");
   for (const file of ["rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"]) {
-    if (existsSync(join(dir, file))) return readFileSync(join(dir, file), "utf8").trim().replace(/^refs\/heads\//, "");
+    try {
+      const text = readOptionalFile(join(dir, file));
+      if (text !== undefined) return text.trim().replace(/^refs\/heads\//, "");
+    } catch (error) {
+      return { reason: `${join(dir, file)} ${describeReadError(error)}` };
+    }
   }
   return null;
 }
 
 async function detachedError(git: Git, { path, exists }: RegisteredWorktree): Promise<BenchError> {
   const branch = exists ? await rebasedBranch(git, path) : null;
-  if (branch === null) {
+  if (typeof branch !== "string") {
     return new BenchError("GIT_ERROR", `${path} has no branch checked out, so there is nothing to merge.`, {
       hint: "Run 'git switch -c <branch>' there first.",
     });

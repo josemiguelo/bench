@@ -3,11 +3,11 @@ import { join } from "node:path";
 import { extendMembers, listSettings } from "../config/layers.ts";
 import { checkLayout, type GlobalConfig, type NamedRepo, readBenchFile } from "../config/load.ts";
 import { fieldPath } from "../config/reader.ts";
-import type { BenchFile, MemberConfig } from "../config/schema.ts";
+import { type BenchFile, DEFAULTS, type MemberConfig } from "../config/schema.ts";
 import { BenchError, type ConfigIssue } from "../core/errors.ts";
 import { describeReadError, isInside, readOptionalFile } from "../core/files.ts";
 import type { Git } from "../git/exec.ts";
-import { isRepoPath, openRepo, readFileAtHead, readSymbolicBranch, type RepoLocation } from "../git/repo.ts";
+import { isRepoPath, openRepo, readFileAtHead, readRemoteHead, readSymbolicBranch, type RepoLocation } from "../git/repo.ts";
 import { findCheckout, listRegistered, type RegisteredWorktree } from "../git/worktrees.ts";
 
 export const BENCH_FILE = ".bench.toml";
@@ -182,7 +182,7 @@ async function readBench(
   const entry = findEntry(config, location);
   const branch =
     entry?.default_branch ??
-    (await readSymbolicBranch(git, location, "refs/remotes/origin/HEAD", "refs/remotes/origin/")) ??
+    (await readRemoteHead(git, location, entry?.remote ?? config.remote ?? DEFAULTS.remote)) ??
     (await readSymbolicBranch(git, location, "HEAD", "refs/heads/"));
   const checkout = branch === null ? undefined : findCheckout(registered, branch);
   const checkedOut = checkout && readFrom(checkout.path);

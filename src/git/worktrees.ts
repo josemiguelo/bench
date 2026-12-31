@@ -12,6 +12,8 @@ export interface InventoryRepo {
   location: RepoLocation;
   /** Null when bench can't tell. */
   default_branch: string | null;
+  /** Name of the remote to compare with. */
+  remote: string;
   protected_refs: readonly string[];
 }
 
@@ -48,7 +50,7 @@ export type WorktreeStatus =
 export type Worktree = RegisteredWorktree & {
   is_default: boolean;
   is_protected: boolean;
-  vs_origin_default: Comparison;
+  vs_remote_default: Comparison;
   vs_local_default: Comparison;
 } & WorktreeStatus;
 
@@ -167,16 +169,16 @@ async function inspect(
   registered: readonly RegisteredWorktree[],
 ): Promise<Worktree[]> {
   if (registered.length === 0) return [];
-  const [origin, local] = await Promise.all([
-    resolveBase(git, repo, "origin/", "refs/remotes/origin/"),
+  const [remote, local] = await Promise.all([
+    resolveBase(git, repo, `${repo.remote}/`, `refs/remotes/${repo.remote}/`),
     resolveBase(git, repo, "", "refs/heads/"),
   ]);
 
   return Promise.all(
     registered.map(async (worktree) => {
-      const [status, vs_origin_default, vs_local_default] = await Promise.all([
+      const [status, vs_remote_default, vs_local_default] = await Promise.all([
         readStatus(git, worktree),
-        compare(git, repo, worktree.head_oid, origin),
+        compare(git, repo, worktree.head_oid, remote),
         compare(git, repo, worktree.head_oid, local),
       ]);
       return {
@@ -184,7 +186,7 @@ async function inspect(
         is_default: worktree.branch !== null && worktree.branch === repo.default_branch,
         is_protected: worktree.branch !== null && repo.protected_refs.includes(worktree.branch),
         ...status,
-        vs_origin_default,
+        vs_remote_default,
         vs_local_default,
       };
     }),

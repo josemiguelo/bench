@@ -37,7 +37,7 @@ These commands only read. They never fetch, prune, or change a repo. [docs/workt
 
 ## Add and remove worktrees
 
-In a bare repo. `wt add` needs `worktree_dir` in your [config](#configure), the directory for new worktrees:
+`wt add` needs `worktree_dir` in your [config](#configure), the directory for new worktrees. In a normal clone, it must be outside the working tree, such as `../{{repo}}-worktrees`:
 
 ```sh
 bench wt add fix --plan            # see what would happen
@@ -53,9 +53,10 @@ bench never removes the default or a protected branch. It refuses to remove unco
 ```sh
 bench wt merge fix --plan          # see what would happen
 bench wt merge fix                 # into the default branch
+bench wt merge fix --rebase        # rebase first if the default branch has new commits
 ```
 
-bench rebases the branch if the target has new commits, runs your `pre_merge` hooks on the result, and then fast-forwards the target. It never squashes, stashes, or pushes, and it keeps the worktree and branch. [docs/worktrees.md](docs/worktrees.md#merge-a-worktree) has the rules.
+bench runs your `pre_merge` hooks on the branch, and then fast-forwards the target. If the target has new commits, it refuses, unless you pass `--rebase` or set `merge_strategy = "rebase"`. It never squashes, stashes, or pushes, and it keeps the worktree and branch. [docs/worktrees.md](docs/worktrees.md#merge-a-worktree) has the rules.
 
 ## Open a session
 

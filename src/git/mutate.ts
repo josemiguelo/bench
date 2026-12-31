@@ -1,18 +1,20 @@
 import { lstatSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { BenchError } from "../core/errors.ts";
-import { canonicalPrefix, isInside } from "../core/files.ts";
+import { canonicalPrefix, expandTilde, isInside } from "../core/files.ts";
 import { isSafeId, SAFE_ID_RULE } from "../core/names.ts";
 import { describeGitFailure, type Git, type GitResult } from "./exec.ts";
 import { gitRead } from "./read.ts";
-import type { RepoLocation } from "./repo.ts";
+import { type RepoLocation, repoName } from "./repo.ts";
 import { type InventoryRepo, inspectWorktree, type RegisteredWorktree, type Worktree } from "./worktrees.ts";
 
 // Planning only reads, and finds every reason not to go on. Only runCommand changes a repo.
 
 export interface MutableRepo extends InventoryRepo {
-  /** Relative to the repo's root. Only planAdd needs it. */
+  /** Absolute, starting with `~/`, or relative to the repo's root. Only planAdd needs it. */
   worktree_dir?: string;
+  /** The user's home directory, for `~`. */
+  home?: string;
 }
 
 export interface AddRequest {
@@ -22,6 +24,8 @@ export interface AddRequest {
   base: string | undefined;
   /** Check out a branch that exists instead of creating one. */
   existing: boolean;
+  /** Make the new branch track its base. */
+  track: boolean;
 }
 
 export interface AddPlan {
@@ -66,19 +70,10 @@ export async function planAdd(
   git: Git,
   repo: MutableRepo,
   registered: readonly RegisteredWorktree[],
-  { handle, branch, base: requestedBase, existing }: AddRequest,
+  { handle, branch, base: requestedBase, existing, track }: AddRequest,
 ): Promise<AddPlan> {
-  const { location, default_branch, worktree_dir } = repo;
-  if (!location.bare) {
-    throw new BenchError("GIT_ERROR", `${location.root} isn't a bare repo, and 'bench wt add' only works with bare repos.`, {
-      hint: "In a normal clone, use 'git worktree add'.",
-    });
-  }
-  if (worktree_dir === undefined) {
-    throw new BenchError("CONFIG_ERROR", "bench doesn't know where to put worktrees for this repo: worktree_dir isn't set.", {
-      hint: "Set worktree_dir in your global config (for example, worktree_dir = \"worktrees\") or in the repo's .bench.toml.",
-    });
-  }
+  const { location, default_branch } = repo;
+  const parent = worktreeParent(repo);
   if (!isSafeId(handle)) {
     throw new BenchError("USAGE_ERROR", `'${handle}' ${SAFE_ID_RULE}.`, {
       hint: "For a branch with other characters, pass a simple name and '--branch <branch>'.",
@@ -94,7 +89,7 @@ export async function planAdd(
   if (base?.startsWith("-")) throw new BenchError("USAGE_ERROR", `'${base}' isn't a valid base.`);
 
   const blockers: BenchError[] = [];
-  const path = join(worktreeParent(location, worktree_dir), handle);
+  const path = join(parent, handle);
   const twin = registered.find((worktree) => worktree.path === path);
   if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) {
     blockers.push(new BenchError("WORKTREE_EXISTS", `${path} already exists.`, { hint: "Choose another name." }));
@@ -131,15 +126,19 @@ export async function planAdd(
     if (base_oid === null) {
       blockers.push(
         new BenchError("BRANCH_NOT_FOUND", `The base '${base}' doesn't exist.`, {
-          hint: `Pass '--base <ref>' with a branch, tag, or commit, such as 'origin/${base}'.`,
+          hint: `Pass '--base <ref>' with a branch, tag, or commit, such as '${repo.remote}/${base}'.`,
         }),
       );
+    } else if (track && !(await isBranch(git, location, base!))) {
+      throw new BenchError("USAGE_ERROR", `'--track' needs a branch as its base, and '${base}' isn't one.`, {
+        hint: `Pass '--base' with a remote branch, such as '${repo.remote}/${default_branch ?? "<branch>"}', or leave out '--track'.`,
+      });
     }
   }
 
   const command = existing
     ? gitCommand(location, "worktree", "add", path, branch)
-    : gitCommand(location, "worktree", "add", "--no-track", "-b", branch, path, base!);
+    : gitCommand(location, "worktree", "add", track ? "--track" : "--no-track", "-b", branch, path, base!);
   return { handle, path, branch, existing, base, base_oid, command, blockers };
 }
 
@@ -252,6 +251,11 @@ export async function isAncestor(git: Git, location: RepoLocation, commit: strin
   return exitCode === 0 ? true : exitCode === 1 ? false : null;
 }
 
+async function isBranch(git: Git, location: RepoLocation, ref: string): Promise<boolean> {
+  const result = await read(git, location, "rev-parse", "--symbolic-full-name", "--end-of-options", ref);
+  return result.ok && /^refs\/(heads|remotes)\//m.test(result.stdout);
+}
+
 async function isHeldByRef(git: Git, location: RepoLocation, commit: string): Promise<boolean> {
   const result = await read(git, location, "for-each-ref", "--count=1", "--format=%(refname)", "--contains", commit);
   return result.ok && result.stdout.trim() !== "";
@@ -279,11 +283,25 @@ async function checkMerged(
   return { merged, problem: `'${branch}' is merged into '${default_branch}' but not into ${reference}, so git won't delete it.` };
 }
 
-/** The canonical directory for new worktrees. It must be inside the repo, also after following links. */
-function worktreeParent(location: RepoLocation, worktree_dir: string): string {
-  const parent = canonicalPrefix(join(location.root, worktree_dir));
-  if (isInside(location.root, parent)) return parent;
-  throw new BenchError("CONFIG_ERROR", `worktree_dir '${worktree_dir}' leads out of ${location.root}, to ${parent}.`, {
-    hint: "Use a directory inside the repo.",
-  });
+/** The canonical directory for new worktrees. It doesn't have to exist: git creates it. */
+function worktreeParent({ location, worktree_dir, home }: MutableRepo): string {
+  if (worktree_dir === undefined) {
+    throw new BenchError("CONFIG_ERROR", "bench doesn't know where to put worktrees for this repo: worktree_dir isn't set.", {
+      hint: location.bare
+        ? "Set worktree_dir in your global config (for example, worktree_dir = \"worktrees\") or in the repo's .bench.toml."
+        : OUTSIDE_HINT,
+    });
+  }
+  const dir = expandTilde(worktree_dir.replaceAll("{{repo}}", () => repoName(location)), home);
+  if (dir === undefined) {
+    throw new BenchError("CONFIG_ERROR", `worktree_dir '${worktree_dir}' uses '~', but HOME isn't set to an absolute path.`);
+  }
+  const parent = canonicalPrefix(resolve(location.root, dir));
+  if (!location.bare && isInside(location.root, parent)) {
+    const message = `worktree_dir '${worktree_dir}' is inside the working tree of ${location.root}, so its worktrees would show up as files there.`;
+    throw new BenchError("CONFIG_ERROR", message, { hint: OUTSIDE_HINT });
+  }
+  return parent;
 }
+
+const OUTSIDE_HINT = "For a normal clone, set worktree_dir outside the working tree (for example, '../{{repo}}-worktrees').";

@@ -61,6 +61,11 @@ export function withOrigin(style: Style, value: string, source: string | undefin
   return source === undefined ? value : `${value} ${style.dim(`(from ${source})`)}`;
 }
 
+/** Where a default branch comes from, such as `upstream/HEAD`. */
+export function branchSource({ remote, default_branch_source: source }: { remote: string; default_branch_source: string }): string {
+  return source === "remote/HEAD" ? `${remote}/HEAD` : source;
+}
+
 export function formatTrust(style: Style, trusted: boolean): string {
   return trusted ? style.ok("trusted") : style.warn("not trusted");
 }

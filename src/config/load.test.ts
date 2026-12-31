@@ -129,9 +129,16 @@ hooks.post_add = [{ argv = ["true"] }]
   });
 
   test.each([
-    ['worktree_dir = "/abs"', "worktree_dir: must be relative"],
-    ['worktree_dir = "~/x"', "worktree_dir: must be relative"],
-    ['worktree_dir = "a/../b"', "worktree_dir: can't contain '..'"],
+    ['worktree_dir = "../{{name}}"', "worktree_dir: uses the unknown placeholder {{name}}; only {{repo}} works here"],
+    ['worktree_dir = "{{repo}}/{{ repo }}"', "worktree_dir: uses the unknown placeholder {{ repo }}"],
+    ['worktree_dir = " "', "worktree_dir: must be a non-empty string"],
+    ['remote = ""', "remote: must be a non-empty string"],
+    ['remote = "a b"', "remote: must be the name of a git remote"],
+    ['remote = "-f"', "remote: must be the name of a git remote"],
+    ['remote = "a/b"', "remote: must be the name of a git remote"],
+    ['merge_strategy = "squash"', "merge_strategy: must be 'ff-only' or 'rebase'"],
+    ['[repos.x]\npath = "/x"\nremote = "a/b"', "repos.x.remote: must be the name of a git remote"],
+    ['[repos.x]\npath = "/x"\nmerge_strategy = 1', "repos.x.merge_strategy: must be a non-empty string"],
     ['default_layout = "nope"', "default_layout: names the layout 'nope'"],
     ['default_agent = "a b"', "default_agent: isn't a valid name"],
     ['mux = "tmx"', "mux: is 'tmx', which bench doesn't support; use herdr"],
@@ -182,6 +189,16 @@ hooks.post_add = [{ argv = ["true"] }]
     const found = globalIssues(text);
     expect(found).toHaveLength(1);
     expect(found[0]).toStartWith(expected);
+  });
+
+  test("reads remote and merge_strategy, and every form of worktree_dir", () => {
+    const { main, remote, merge_strategy, repos, origins } = load(
+      'remote = "upstream"\nmerge_strategy = "rebase"\n[repos.x]\npath = "/x"\nremote = "fork"\nmerge_strategy = "ff-only"',
+    );
+    expect({ remote, merge_strategy, origins }).toEqual({ remote: "upstream", merge_strategy: "rebase", origins: { remote: main, merge_strategy: main } });
+    expect(repos).toMatchObject([{ remote: "fork", merge_strategy: "ff-only", origins: { remote: main, merge_strategy: main } }]);
+    for (const dir of ["trees", "../{{repo}}-worktrees", "/srv/{{repo}}", "~/trees"]) expect(load(`worktree_dir = "${dir}"`).worktree_dir).toBe(dir);
+    expect(bench('remote = "up.stream-1"\nmerge_strategy = "rebase"')).toEqual({ value: { remote: "up.stream-1", merge_strategy: "rebase" }, issues: [] });
   });
 
   test("reports '~' without a home directory", () => {
@@ -372,7 +389,9 @@ path = "~/code/app"
   test.each([
     ["default_branch = ' '", "default_branch: must be a non-empty string"],
     ["protected_refs = ['ok', '']", "protected_refs[1]: must be a non-empty string"],
-    ["worktree_dir = '../x'", "worktree_dir: can't contain '..'"],
+    ["worktree_dir = '{{branch}}'", "worktree_dir: uses the unknown placeholder {{branch}}"],
+    ["remote = 'a/b'", "remote: must be the name of a git remote"],
+    ["merge_strategy = 'merge'", "merge_strategy: must be 'ff-only' or 'rebase'"],
     ["layout = 1", "layout: must be a layout name or a layout table"],
     ["layout = { tabs = [] }", "layout.tabs: needs at least one tab"],
     ["layout = { default_agent = 'a', tabs = [{ name = 'a' }] }", "layout.default_agent: isn't a field"],

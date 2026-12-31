@@ -82,13 +82,13 @@ Fields that aren't set are absent.
 | `wt add` | `repo`, `created`, `worktree`, `hooks[]` (results) |
 | `wt add --plan` | `repo`, `plan` (always `true`), `worktree` (`handle`, `path`, `branch`, `existing`, `base`, `base_oid`), and the [plan fields](#plans) |
 | `wt merge` | `repo`, `merged`, `already_up_to_date`, `rebased`, `source` (`handle`, `path`, `branch`, `old_oid`, `new_oid`), `target` (`branch`, `worktree` or null, `old_oid`, `new_oid`), `commits[]` (`oid`, `subject`, newest first), `unrelated_target_changes[]` (paths), `hooks[]` (results of both phases) |
-| `wt merge --plan` | `repo`, `plan` (always `true`), `source` (`handle`, `path`, `branch`, `oid`), `target` (`branch`, `oid`, `worktree` or null), `already_up_to_date`, `needs_rebase`, `commits[]`, `unrelated_target_changes[]`, and the [plan fields](#plans) |
+| `wt merge --plan` | `repo`, `plan` (always `true`), `source` (`handle`, `path`, `branch`, `oid`), `target` (`branch`, `oid`, `worktree` or null), `strategy` (`ff-only` or `rebase`), `already_up_to_date`, `needs_rebase`, `commits[]`, `unrelated_target_changes[]`, and the [plan fields](#plans) |
 | `wt remove` | `repo`, `worktree` as it was before the removal, `removed`, `branch` (`name`, `deleted`), `hooks[]` (results) |
 | `wt remove --plan` | `repo`, `plan` (always `true`), `worktree`, `branch` (`name`, `action`: `keep` or `delete`, `merged`: true, false, or null), and the [plan fields](#plans) |
 
-**Config.** Fields use the names in [config.md](config.md). `exists` says whether there is a global config file. `source`, `bench_file`, and `origins` say which file a value comes from. `origins` has one key per setting, such as `layout` or `hooks.post_add`. In `config show`, `repos[]` holds the merged `[repos.<name>]` entries, and `repo` is the current or `--repo` repo with all layers applied. It is null outside a git repo. Its `home` is present when it is a home itself, with `members[]`. For both, and for each home member with `protected_refs`, `protected_ref_origins` lists the files that protect each ref.
+**Config.** Fields use the names in [config.md](config.md). `exists` says whether there is a global config file. `source`, `bench_file`, and `origins` say which file a value comes from. `origins` has one key per setting, such as `layout` or `hooks.post_add`. The global `remote` and `merge_strategy` are absent when unset. `repo` always has both, and `origins` doesn't name them when they are the defaults. In `config show`, `repos[]` holds the merged `[repos.<name>]` entries, and `repo` is the current or `--repo` repo with all layers applied. It is null outside a git repo. Its `home` is present when it is a home itself, with `members[]`. For both, and for each home member with `protected_refs`, `protected_ref_origins` lists the files that protect each ref.
 
-**Repos.** `wt` commands describe a repo with `name`, `path`, `bare`, `trusted`, `bench_file` (or null), `default_branch` (or null), and `default_branch_source`: `config` (global config), `repo` (`.bench.toml`), `origin/HEAD`, `HEAD`, or `unknown`.
+**Repos.** `wt` commands describe a repo with `name`, `path`, `bare`, `trusted`, `bench_file` (or null), `default_branch` (or null), `default_branch_source`: `config` (global config), `repo` (`.bench.toml`), `remote/HEAD` (the `HEAD` of `remote`), `HEAD`, or `unknown`, and `remote`, the name of the remote.
 
 **Worktrees.** Fields are in [worktrees.md](worktrees.md#fields).
 
@@ -141,9 +141,9 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 `data` appears next to `error` once hooks or git have run, and says what happened:
 
 - `wt add` with a failed `post_add` hook: the worktree exists, `created` is true.
-- `wt merge` with a failed `pre_merge` hook, or a new blocker after the rebase or the hooks: `merged` is false. `rebased` says whether the branch was rebased. It stays rebased.
+- `wt merge` with a failed `pre_merge` hook, or a new blocker after the rebase or the hooks: `merged` is false. `rebased` says whether the branch was rebased. It stays rebased. When the hooks moved a branch, `old_oid` and `new_oid` show it.
 - `wt merge` with a failed `post_merge` hook: `merged` is true. The target has moved.
-- `wt remove` with a failed `pre_remove` hook, or a new blocker after the hooks: `removed` is false.
+- `wt remove` with a failed `pre_remove` hook, a new blocker after the hooks, or a branch or commit the hooks changed: `removed` is false. `worktree` is what bench saw before a changed branch or commit.
 - `wt remove --delete-branch` when git can't delete the branch: `removed` is true, `branch.deleted` is false.
 - `session open` and `session open-tab` when only part worked: `action` is `created`, and `tabs[]` or `selected` says how far it got.
 
@@ -166,7 +166,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 
 - `file` is an absolute path. For a file read from a commit it is `<repo>@HEAD:.bench.toml`.
 - `field` is a path inside the file, such as `hooks.post_add[0].argv`. It is absent when the problem is the whole file.
-- `details` is absent when the problem isn't in a config file, such as a config or state directory bench can't use, or when `worktree_dir` isn't set.
+- `details` is absent when the problem isn't in a config file, such as a config or state directory bench can't use, or when `worktree_dir` isn't set or leads into a normal clone's working tree.
 
 ## Error codes
 
@@ -177,24 +177,24 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `UNKNOWN_FLAG` | 2 | The flag doesn't exist |
 | `MISSING_FLAG_VALUE` | 2 | A flag needs a value and has none |
 | `UNEXPECTED_FLAG_VALUE` | 2 | A boolean flag was given a value |
-| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, bench can't use its state directory, a path in it leads to a linked worktree, a home has a problem during `wt merge` or `wt remove`, or `wt add` has no `worktree_dir` |
+| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, bench can't use its state directory, a path in it leads to a linked worktree, a home has a problem during `wt merge` or `wt remove`, or `wt add` has no usable `worktree_dir` |
 | `NOT_IN_GIT_REPO` | 1 | The current directory, or the `--repo` path, isn't in a git repo |
 | `REPO_NOT_FOUND` | 1 | The `--repo` path doesn't exist, or no home, named repo, or member has this name |
 | `AMBIGUOUS_REPO` | 1 | The `--repo` name stands for more than one repo |
 | `WORKTREE_NOT_FOUND` | 1 | No worktree has this directory name or branch, or the directory to open is missing |
 | `AMBIGUOUS_WORKTREE` | 1 | The name matches more than one worktree |
-| `GIT_ERROR` | 1 | git is missing, can't read the repo, or refuses the change. Also: `wt add` in a repo that isn't bare, and a worktree that is locked or has no branch to merge |
+| `GIT_ERROR` | 1 | git is missing, can't read the repo, or refuses the change. Also: a worktree that is locked, has no branch to merge, or changed its branch or commit while the hooks ran |
 | `LOCKED` | 1 | Another bench command is changing this repo, or left its lock behind |
 | `HOOK_FAILED` | 1 | A hook with `fail_closed` failed, or a hook needs a value bench doesn't have |
 | `UNTRUSTED_HOOK` | 1 | The repo's `.bench.toml` sets hooks, and the repo isn't in `trusted_roots` |
-| `PROTECTED_REF` | 1 | The worktree has the default or a protected branch, or is the repo itself |
+| `PROTECTED_REF` | 1 | The worktree to remove has the default or a protected branch, or is the repo itself. Or the branch to rebase is protected |
 | `DIRTY_WORKTREE` | 1 | The worktree has changes, or bench can't tell |
 | `UNMERGED_BRANCH` | 1 | The branch isn't merged into the default branch, git would refuse to delete it, or bench can't tell |
 | `WORKTREE_EXISTS` | 1 | The path is taken, or the branch is already checked out |
 | `BRANCH_EXISTS` | 1 | The new branch already exists |
 | `BRANCH_NOT_FOUND` | 1 | The branch, base, or merge target doesn't exist |
-| `DIRTY_TARGET` | 1 | The merge target has staged changes, has files the merge would touch, is being rebased, or bench can't tell |
-| `NOT_FAST_FORWARD` | 1 | The target has commits the branch doesn't have, and `--ff-only` is set. Or the target moved while bench was working |
+| `DIRTY_TARGET` | 1 | The merge target has staged changes, has files the merge would touch, is being rebased or bisected, or bench can't tell |
+| `NOT_FAST_FORWARD` | 1 | The target has commits the branch doesn't have, and the strategy is `ff-only`. Or the target moved while bench was working |
 | `MERGE_CONFLICT` | 1 | The rebase stopped, usually on a conflict. bench undid it |
 | `MUX_NOT_CONFIGURED` | 1 | The command needs a terminal multiplexer, and neither `--mux`, `BENCH_MUX`, nor your config names one |
 | `UNKNOWN_MUX` | 1 | bench has no connector with the name from `--mux` or `BENCH_MUX` |

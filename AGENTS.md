@@ -70,6 +70,7 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - Every git call that reads goes through `gitRead`. Only `runCommand` in `src/git/mutate.ts` changes a repo, and it runs exactly the command `--plan` shows. Nothing prunes or fetches.
 - Commands that change a repo hold its lock, and plan inside it. `--plan` takes no lock and writes nothing. Tests compare snapshots of the disk.
 - Commands that change a repo read its config from the root, never from the current worktree, so guards don't depend on where you run them.
+- A protected branch is never rebased. After hooks, commands check that the branch and commit are still the ones the hooks saw.
 - Commands that move branches turn off git settings that stash, squash, or move other branches. Git also overwrites ignored files silently, so check for them first.
 - `bench wt` is pure git. No `src/cli/commands/wt*.ts` file imports from `src/mux/` or a session file. A test checks it.
 - `bench session open`, `close`, `open-tab`, and `close-tab` keep no records and never change a repo. Closing a space can end bench itself.

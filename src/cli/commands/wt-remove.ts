@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { BenchError } from "../../core/errors.ts";
 import { type HookResult, runHooks } from "../../core/hooks.ts";
 import { planRemove, type RemovePlan, runCommand } from "../../git/mutate.ts";
-import { listRegistered } from "../../git/worktrees.ts";
+import { listRegistered, type Worktree } from "../../git/worktrees.ts";
 import { type CommandResult, defineCommand } from "../command.ts";
 import { formatArgv, formatBlock, formatOutcome } from "../format.ts";
 import type { Style } from "../style.ts";
@@ -82,7 +82,9 @@ export const wtRemove = defineCommand({
           if (error instanceof BenchError) return error;
           throw error;
         });
-        if (second instanceof BenchError) return finish(second);
+        if (second instanceof BenchError) return finish(second.code === "WORKTREE_NOT_FOUND" ? changedError(path, "is no longer a worktree") : second);
+        const change = describeChange(plan.worktree, second.plan.worktree);
+        if (change !== undefined) return finish(changedError(path, change));
         plan = second.plan;
         warnings.push(...plan.warnings);
         if (second.blockers[0] !== undefined) return finish(second.blockers[0]);
@@ -99,6 +101,22 @@ export const wtRemove = defineCommand({
     });
   },
 });
+
+/** What the hooks checked is only good for the same branch and commit. */
+function describeChange(before: Worktree, after: Worktree): string | undefined {
+  if (before.exists && !after.exists) return "is missing now";
+  if (after.branch !== before.branch) {
+    const name = (branch: string | null) => (branch === null ? "no branch" : `'${branch}'`);
+    return `has ${name(after.branch)} checked out now, not ${name(before.branch)}`;
+  }
+  return after.head_oid === before.head_oid ? undefined : `is at ${after.head_oid} now, not ${before.head_oid}`;
+}
+
+function changedError(path: string, change: string): BenchError {
+  return new BenchError("GIT_ERROR", `${path} changed while the pre_remove hooks ran: it ${change}.`, {
+    hint: "Look at it, then remove it again.",
+  });
+}
 
 interface Outcome {
   removed: boolean;

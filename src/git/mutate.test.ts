@@ -16,12 +16,12 @@ const newFixture = () => new RepoFixture(join(scratch, `repo-${++count}`));
 
 async function configure(fixture: RepoFixture, overrides: Partial<MutableRepo> = {}): Promise<MutableRepo> {
   const location = await openRepo(runner, fixture.path);
-  return { location, default_branch: "main", protected_refs: ["main"], worktree_dir: "all_worktrees", ...overrides };
+  return { location, default_branch: "main", remote: "origin", protected_refs: ["main"], worktree_dir: "all_worktrees", ...overrides };
 }
 
 async function add(repo: MutableRepo, handle: string, request: Partial<AddRequest> = {}) {
   const registered = await listRegistered(runner, repo);
-  return planAdd(runner, repo, registered, { handle, branch: handle, base: undefined, existing: false, ...request });
+  return planAdd(runner, repo, registered, { handle, branch: handle, base: undefined, existing: false, track: false, ...request });
 }
 
 async function remove(repo: MutableRepo, name: string, request: Partial<RemoveRequest> = {}) {
@@ -56,7 +56,7 @@ describe("planAdd", () => {
     expect(git(fixture.path, "for-each-ref", "--format=%(upstream)", "refs/heads/x")).toBe("");
   });
 
-  test("needs worktree_dir, but only in a bare repo", async () => {
+  test("needs worktree_dir", async () => {
     const fixture = newFixture();
     const repo = await configure(fixture, { worktree_dir: undefined });
     await expect(add(repo, "x")).rejects.toMatchObject({
@@ -64,7 +64,6 @@ describe("planAdd", () => {
       message: "bench doesn't know where to put worktrees for this repo: worktree_dir isn't set.",
       hint: expect.stringContaining('worktree_dir = "worktrees"'),
     });
-    await expect(add({ ...repo, location: { ...repo.location, bare: false } }, "x")).rejects.toMatchObject({ code: "GIT_ERROR" });
     fixture.add("feature", "main");
     expect((await remove(repo, "feature")).blockers).toEqual([]);
   });
@@ -89,16 +88,64 @@ describe("planAdd", () => {
     expect(codes(await add(await configure(fixture), "link"))).toEqual(["WORKTREE_EXISTS"]);
   });
 
-  test("stays inside the repo, also through links", async () => {
+  test("places a bare repo's worktrees inside or outside of it", async () => {
     const fixture = newFixture();
+    const name = fixture.path.split("/").pop();
+    const home = join(scratch, "home");
     const outside = join(scratch, "outside");
     mkdirSync(outside, { recursive: true });
-    symlinkSync(outside, join(fixture.path, "escape"));
-    for (const worktree_dir of ["escape", "escape/deeper"]) {
-      await expect(add(await configure(fixture, { worktree_dir }), "x")).rejects.toMatchObject({ code: "CONFIG_ERROR" });
+    symlinkSync(outside, join(fixture.path, "link"));
+    for (const [index, [worktree_dir, parent]] of [
+      ["new/dir", join(fixture.path, "new/dir")],
+      ["../{{repo}}-{{repo}}/deep", join(scratch, `${name}-${name}/deep`)],
+      [join(scratch, "abs/{{repo}}"), join(scratch, "abs", name!)],
+      ["~/trees", join(home, "trees")],
+      ["link/deeper", join(outside, "deeper")],
+    ].entries()) {
+      const plan = await add(await configure(fixture, { worktree_dir, home }), `x${index}`);
+      expect(plan).toMatchObject({ path: join(parent!, `x${index}`), blockers: [] });
+      // The parent doesn't exist yet.
+      expect(await runCommand(runner, plan.command, "x")).toBeUndefined();
+      expect(git(plan.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe(`x${index}`);
     }
-    const nested = await add(await configure(fixture, { worktree_dir: "new/dir" }), "x");
-    expect(nested.path).toBe(join(fixture.path, "new/dir/x"));
+    await expect(add(await configure(fixture, { worktree_dir: "~/x" }), "y")).rejects.toMatchObject({ code: "CONFIG_ERROR", message: expect.stringContaining("HOME") });
+  });
+
+  test("{{repo}} leaves out the .git of a bare repo", async () => {
+    const path = join(scratch, "named.git");
+    git(scratch, "clone", "--quiet", "--bare", newFixture().path, path);
+    const repo = { ...(await configure(newFixture())), location: await openRepo(runner, path), worktree_dir: "../{{repo}}-trees" };
+    expect((await add(repo, "x")).path).toBe(join(scratch, "named-trees/x"));
+  });
+
+  test("never places a normal clone's worktrees in its working tree, also through links", async () => {
+    const clone = join(scratch, `clone-${++count}`);
+    git(scratch, "clone", "--quiet", newFixture().path, clone);
+    symlinkSync(clone, `${clone}-link`);
+    const at = async (worktree_dir?: string) => add({ ...(await configure(newFixture())), location: await openRepo(runner, clone), worktree_dir }, "x");
+    const hint = "For a normal clone, set worktree_dir outside the working tree (for example, '../{{repo}}-worktrees').";
+    for (const dir of ["trees", ".", ".git/trees", "../{{repo}}/x", clone, `../${clone.split("/").pop()}-link/x`]) {
+      await expect(at(dir)).rejects.toMatchObject({ code: "CONFIG_ERROR", message: expect.stringContaining("inside the working tree"), hint });
+    }
+    await expect(at()).rejects.toMatchObject({ code: "CONFIG_ERROR", hint });
+    expect((await at("../{{repo}}-worktrees")).path).toBe(`${clone}-worktrees/x`);
+  });
+
+  test("track sets the upstream, and needs a branch as its base", async () => {
+    const fixture = newFixture();
+    git(fixture.path, "remote", "add", "upstream", "/nowhere");
+    git(fixture.path, "update-ref", "refs/remotes/upstream/main", "main");
+    git(fixture.path, "tag", "v1", "main");
+    const repo = await configure(fixture, { remote: "upstream" });
+    const plan = await add(repo, "x", { base: "upstream/main", track: true });
+    expect(plan.command).toContain("--track");
+    expect(plan.command).not.toContain("--no-track");
+    expect(await runCommand(runner, plan.command, "x")).toBeUndefined();
+    expect(git(fixture.path, "for-each-ref", "--format=%(upstream:short)", "refs/heads/x")).toBe("upstream/main");
+    for (const base of ["v1", git(fixture.path, "rev-parse", "main")]) {
+      await expect(add(repo, "y", { base, track: true })).rejects.toMatchObject({ code: "USAGE_ERROR", hint: expect.stringContaining("'upstream/main'") });
+    }
+    expect((await add(repo, "y", { base: "nope", track: true })).blockers).toMatchObject([{ code: "BRANCH_NOT_FOUND", hint: expect.stringContaining("'upstream/nope'") }]);
   });
 });
 

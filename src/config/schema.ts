@@ -17,6 +17,13 @@ export interface HookConfig {
 export const TAB_ROLES = ["agent"] as const;
 export type TabRole = (typeof TAB_ROLES)[number];
 
+/** What `wt merge` does when the target has commits the branch doesn't have. */
+export const MERGE_STRATEGIES = ["ff-only", "rebase"] as const;
+export type MergeStrategy = (typeof MERGE_STRATEGIES)[number];
+
+/** Repo settings that count when no file sets them. */
+export const DEFAULTS = { remote: "origin", merge_strategy: "ff-only" } as const;
+
 /** Sets command, role, or neither. */
 export interface TabConfig {
   name: string;
@@ -33,7 +40,11 @@ export interface Layout {
 export interface RepoSettings {
   default_branch?: string;
   protected_refs?: string[];
+  /** Absolute, starting with `~/`, or relative to the repo's root. Can contain `{{repo}}`. */
   worktree_dir?: string;
+  /** Name of the git remote bench compares with. */
+  remote?: string;
+  merge_strategy?: MergeStrategy;
   /** Name of a global layout, or the layout itself. */
   layout?: string | Layout;
   hooks?: Partial<Record<HookPhase, HookConfig[]>>;
@@ -84,6 +95,8 @@ export interface RepoTable {
 /** What one global file holds. */
 export interface GlobalFile {
   worktree_dir?: string;
+  remote?: string;
+  merge_strategy?: MergeStrategy;
   default_layout?: string;
   default_agent?: string;
   mux?: string;
@@ -106,7 +119,9 @@ export interface FileContext {
 export function parseGlobalFile(reader: TableReader, context: FileContext): GlobalFile {
   const { source, home } = context;
   const file: GlobalFile = {
-    worktree_dir: reader.relativePath("worktree_dir"),
+    worktree_dir: parseWorktreeDir(reader),
+    remote: parseRemote(reader),
+    merge_strategy: reader.choice("merge_strategy", MERGE_STRATEGIES),
     default_layout: reader.string("default_layout"),
     default_agent: reader.id("default_agent"),
     mux: reader.string("mux"),
@@ -170,10 +185,27 @@ function parseRepoSettings(reader: TableReader): RepoSettings {
   return defined({
     default_branch: reader.string("default_branch"),
     protected_refs: reader.strings("protected_refs"),
-    worktree_dir: reader.relativePath("worktree_dir"),
+    worktree_dir: parseWorktreeDir(reader),
+    remote: parseRemote(reader),
+    merge_strategy: reader.choice("merge_strategy", MERGE_STRATEGIES),
     layout: parseLayoutChoice(reader),
     hooks: parseHooks(reader),
   });
+}
+
+function parseWorktreeDir(reader: TableReader): string | undefined {
+  const dir = reader.string("worktree_dir");
+  const unknown = dir?.match(/\{\{.*?\}\}/g)?.find((placeholder) => placeholder !== "{{repo}}");
+  if (unknown === undefined) return dir;
+  reader.report("worktree_dir", `uses the unknown placeholder ${unknown}; only {{repo}} works here`);
+  return undefined;
+}
+
+function parseRemote(reader: TableReader): string | undefined {
+  const remote = reader.string("remote");
+  if (remote === undefined || /^[^\s/-][^\s/]*$/.test(remote)) return remote;
+  reader.report("remote", "must be the name of a git remote, without spaces or '/', and not starting with '-'");
+  return undefined;
 }
 
 function parseLayoutChoice(reader: TableReader): string | Layout | undefined {
@@ -216,14 +248,10 @@ function parseLayout(reader: TableReader): Layout {
     tab.require("name");
     const name = tab.string("name");
     const command = tab.argv("command");
-    const roleName = tab.string("role");
-    const role = TAB_ROLES.find((known) => known === roleName);
+    const role = tab.choice("role", TAB_ROLES);
     const focus = tab.boolean("focus") ?? false;
     if (tab.has("command") && tab.has("role")) {
       reader.report("tabs", "sets both command and role; keep one", index);
-    }
-    if (roleName !== undefined && role === undefined) {
-      tab.report("role", `must be ${TAB_ROLES.map((known) => `'${known}'`).join(" or ")}`);
     }
     if (role === "agent" && agentTab !== undefined) {
       tab.report("role", `is already 'agent' for ${agentTab}; only one tab can have this role`);

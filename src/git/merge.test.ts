@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { GIT_ENV, git, makeScratch, RepoFixture, snapshot, writeFiles } from "../testing/git-fixture.ts";
-import { createGit } from "./exec.ts";
+import { createGit, type Git } from "./exec.ts";
 import { advanceTarget, collisions, type MergeRequest, parseChanges, planMerge, rebaseSource } from "./merge.ts";
 import { openRepo } from "./repo.ts";
 import { findWorktree, type InventoryRepo, listRegistered } from "./worktrees.ts";
@@ -22,15 +22,19 @@ function newFixture(): RepoFixture {
 }
 
 async function configure(fixture: RepoFixture, default_branch: string | null = "main"): Promise<InventoryRepo> {
-  return { location: await openRepo(runner, fixture.path), default_branch, protected_refs: [] };
+  return { location: await openRepo(runner, fixture.path), default_branch, remote: "origin", protected_refs: [] };
 }
 
-async function plan(fixture: RepoFixture, request: Partial<MergeRequest> = {}, name = "feature", default_branch: string | null = "main") {
-  const repo = await configure(fixture, default_branch);
+async function plan(fixture: RepoFixture, request: Partial<MergeRequest> = {}, name = "feature", default_branch: string | null = "main", { runner: run = runner, protected_refs = [] as string[] } = {}) {
+  const repo = { ...(await configure(fixture, default_branch)), protected_refs };
   const registered = await listRegistered(runner, repo);
   const from = findWorktree(registered, name, fixture.path);
-  return planMerge(runner, repo, registered, from, { into: undefined, ff_only: false, ...request });
+  return planMerge(run, repo, registered, from, { into: undefined, strategy: "rebase", ...request });
 }
+
+/** Git, except that calls with this argument fail. */
+const failing = (argument: string): Git => async (args, env) =>
+  args.includes(argument) ? { ok: false, exitCode: 128, stdout: "", stderr: "fatal: disk on fire\n" } : runner(args, env);
 
 const oid = (fixture: RepoFixture, ref: string) => git(fixture.path, "rev-parse", ref);
 const problems = ({ blockers }: { blockers: { code: string; details?: { paths?: readonly string[] } }[] }) =>
@@ -62,6 +66,42 @@ describe("targets", () => {
     expect(landed).toBe(false);
     expect(error?.code).toBe("GIT_ERROR");
     expect(oid(fixture, "dev")).toBe(other);
+  });
+
+  test("lands exactly the commit it checked on a branch nobody has checked out", async () => {
+    const fixture = newFixture();
+    git(fixture.path, "branch", "dev", "main");
+    const planned = await plan(fixture, { into: "dev" });
+    const checked = oid(fixture, "feature");
+    expect(planned.advance?.slice(-3)).toEqual(["refs/heads/dev", checked, oid(fixture, "main")]);
+    fixture.commit("feature", "later.txt");
+    expect(await advanceTarget(runner, (await configure(fixture)).location, planned)).toEqual({ landed: true, oid: checked });
+    expect(oid(fixture, "dev")).toBe(checked);
+
+    // Before a rebase, the new commit has no ID yet. The plan after it names the commit.
+    git(fixture.path, "branch", "other", fixture.commit("main", "main.txt"));
+    const first = await plan(fixture, { into: "other" });
+    expect(first.advance?.slice(-2, -1)).toEqual(["refs/heads/feature"]);
+    expect(await rebaseSource(runner, first)).toBeUndefined();
+    expect((await plan(fixture, { into: "other" })).advance?.slice(-2, -1)).toEqual([oid(fixture, "feature")]);
+  });
+
+  test("a detached worktree bench can't look into blocks a target nobody has checked out", async () => {
+    const fixture = newFixture();
+    git(fixture.path, "branch", "dev", "main");
+    const loose = fixture.worktree("loose");
+    git(fixture.path, "worktree", "add", "--quiet", "--detach", loose, "main");
+    expect((await plan(fixture, { into: "dev" })).blockers).toEqual([]);
+    const blocked = (reason: string) => [{ code: "DIRTY_TARGET", message: expect.stringContaining(`in ${loose}: ${reason}`) }];
+    expect((await plan(fixture, { into: "dev" }, "feature", "main", { runner: failing("--absolute-git-dir") })).blockers).toMatchObject(blocked("disk on fire"));
+    const state = join(git(loose, "rev-parse", "--absolute-git-dir"), "BISECT_START");
+    mkdirSync(state);
+    expect((await plan(fixture, { into: "dev" })).blockers).toMatchObject(blocked(state));
+    rmSync(state, { recursive: true });
+    rmSync(loose, { recursive: true });
+    expect((await plan(fixture, { into: "dev" })).blockers).toMatchObject(blocked("the directory is missing"));
+    git(fixture.path, "worktree", "prune");
+    expect((await plan(fixture, { into: "dev" })).blockers).toEqual([]);
   });
 
   test("refuses requests without a usable source or target", async () => {
@@ -177,10 +217,44 @@ describe("uncommitted changes", () => {
 });
 
 describe("rebase", () => {
-  test("--ff-only refuses instead", async () => {
+  test("ff-only refuses instead", async () => {
     const fixture = newFixture();
     fixture.commit("main", "main.txt");
-    expect(await plan(fixture, { ff_only: true })).toMatchObject({ rebase: null, needs_rebase: true, blockers: [{ code: "NOT_FAST_FORWARD" }] });
+    expect(await plan(fixture, { strategy: "ff-only" })).toMatchObject({
+      strategy: "ff-only",
+      rebase: null,
+      advance: null,
+      needs_rebase: true,
+      blockers: [{ code: "NOT_FAST_FORWARD", hint: "Pass '--rebase' to rebase first, or set merge_strategy = \"rebase\" in your config." }],
+    });
+  });
+
+  test("never rebases a protected branch, but merges it when it can fast-forward", async () => {
+    const fixture = newFixture();
+    const at = () => plan(fixture, {}, "feature", "main", { protected_refs: ["main", "feature"] });
+    expect(await at()).toMatchObject({ needs_rebase: false, blockers: [], advance: expect.anything() });
+    fixture.commit("main", "main.txt");
+    expect(await at()).toMatchObject({
+      needs_rebase: true,
+      rebase: null,
+      advance: null,
+      blockers: [{ code: "PROTECTED_REF", message: "'feature' is a protected branch, so bench won't rebase it." }],
+    });
+  });
+
+  test("is refused when bench can't look for ignored files in the source", async () => {
+    const fixture = newFixture();
+    fixture.commit("main", "main.txt");
+    git(fixture.path, "branch", "dev", "main");
+    const planned = await plan(fixture, { into: "dev" }, "feature", "main", { runner: failing("--ignored=matching") });
+    expect(planned.blockers).toMatchObject([
+      { code: "DIRTY_WORKTREE", message: `bench can't check for ignored files in ${fixture.worktree("feature")} that the rebase would overwrite: disk on fire.` },
+    ]);
+    rmSync(fixture.worktree("feature"), { recursive: true });
+    expect((await plan(fixture, { into: "dev" })).blockers).toMatchObject([
+      { code: "DIRTY_WORKTREE" },
+      { code: "DIRTY_WORKTREE", message: expect.stringContaining("ignored files") },
+    ]);
   });
 
   test("replays the branch, and moves no other branch", async () => {

@@ -2,6 +2,7 @@ import { listSettings, memberRefs, type ProtectedRefs } from "../../config/layer
 import { configError, type GlobalConfig, type NamedRepo } from "../../config/load.ts";
 import { fieldPath } from "../../config/reader.ts";
 import {
+  DEFAULTS,
   HOOK_PHASES,
   type HookConfig,
   type Layout,
@@ -16,6 +17,7 @@ import { checkRepoPath, loadBenchFile, type LoadedHome } from "../../repos/works
 import type { FlagValues } from "../args.ts";
 import { type CommandInput, defineCommand } from "../command.ts";
 import {
+  branchSource,
   type Field,
   formatArgv,
   formatBlock,
@@ -168,6 +170,8 @@ function globalFields(style: Style, config: GlobalConfig): Field[] {
     ["config_dir", config.config_dir],
     ["files", config.files],
     from("worktree_dir", config.worktree_dir),
+    ["remote", withDefault(style, config.remote ?? DEFAULTS.remote, config.origins.remote)],
+    ["merge_strategy", withDefault(style, config.merge_strategy ?? DEFAULTS.merge_strategy, config.origins.merge_strategy)],
     from("default_layout", config.default_layout),
     from("mux", config.mux),
     from("default_agent", config.default_agent),
@@ -213,9 +217,11 @@ function repoFields(style: Style, repo: NonNullable<ValidConfig["repo"]>): Field
     ["path", repo.path],
     ["bench_file", orNone(style, repo.bench_file)],
     ["trusted", formatTrusted(style, repo.trusted)],
-    ["default_branch", withOrigin(style, branch, origins.default_branch ?? repo.default_branch_source)],
+    ["default_branch", withOrigin(style, branch, origins.default_branch ?? branchSource(repo))],
     ["protected_refs", formatProtectedRefs(style, repo)],
     ["worktree_dir", withOrigin(style, orNone(style, repo.worktree_dir), origins.worktree_dir)],
+    ["remote", withDefault(style, repo.remote, origins.remote)],
+    ["merge_strategy", withDefault(style, repo.merge_strategy, origins.merge_strategy)],
     ["layout", withOrigin(style, orNone(style, repo.layout && formatLayout(repo.layout)), origins.layout)],
     [
       "hooks",
@@ -252,6 +258,10 @@ function formatMember(
 
 function orNone(style: Style, value: string | null | undefined): string {
   return value || style.dim("none");
+}
+
+function withDefault(style: Style, value: string, source: string | undefined): string {
+  return source === undefined ? `${value} ${style.dim("(the default)")}` : withOrigin(style, value, source);
 }
 
 function formatTrusted(style: Style, trusted: boolean): string {

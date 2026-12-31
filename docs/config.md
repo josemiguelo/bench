@@ -33,7 +33,7 @@ The first match wins:
 
 - A field bench doesn't know is an error, at every level.
 - Names of homes, repos, members, layouts, and `default_agent` start with a letter or digit and use only letters, digits, `.`, `_`, and `-`. Quote names that contain a dot: `[layouts."my.layout"]`.
-- Paths are absolute or start with `~/`. `worktree_dir` is the exception: it is relative to the repo, without `..`.
+- Paths are absolute or start with `~/`. Only [`worktree_dir`](#worktree-directory) can also be relative.
 - Strings can't be empty or blank, except arguments after the first in a command.
 - Commands are lists: the program, then its arguments. bench doesn't pass them through a shell. For pipes, globs, or variables, name one yourself: `["sh", "-c", "tail -f *.log | grep error"]`.
 - `bench config validate` reports every problem in every file at once.
@@ -64,7 +64,9 @@ protected_refs = ["main"]
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `worktree_dir` | string | none | Where `bench wt add` puts new worktrees, relative to the repo. Only `wt add` needs it |
+| `worktree_dir` | string | none | Where `bench wt add` puts new worktrees. Only `wt add` needs it. See [Worktree directory](#worktree-directory) |
+| `remote` | string | `origin` | Git remote that bench compares with, and whose `HEAD` can name the [default branch](#default-branch). No spaces or `/`, and no `-` at the start |
+| `merge_strategy` | string | `ff-only` | What `bench wt merge` does when the target has new commits: `ff-only` refuses, `rebase` rebases the branch first. `--ff-only` and `--rebase` win over it |
 | `default_layout` | string | none | Name of a layout in `[layouts]` |
 | `default_agent` | string | none | Agent for the layout tab with `role = "agent"`, unless `--agent` names another |
 | `mux` | string | none | Terminal multiplexer for [sessions](sessions.md#choose-a-multiplexer), such as `herdr`. `--mux` and `BENCH_MUX` win over it |
@@ -95,7 +97,7 @@ In `[homes]`, `[repos.<name>]`, and members, `path` is the root of a repo: the b
 
 | Setting | Rule |
 | --- | --- |
-| `worktree_dir`, `default_layout`, `default_agent`, `mux` | The local value replaces the main one |
+| `worktree_dir`, `remote`, `merge_strategy`, `default_layout`, `default_agent`, `mux` | The local value replaces the main one |
 | `trusted_roots` | Both lists count |
 | `[homes]` | Local adds homes. The same name replaces the path |
 | `[layouts]` | Local adds layouts. The same name replaces the whole layout |
@@ -131,7 +133,7 @@ argv = ["bun", "test"]
 
 `bench wt add`, `merge`, and `remove`, and `bench session open`, always use the second rule in a bare repo, and the main worktree's file in a normal clone. The same hooks, layout, and protected refs then apply wherever you run them.
 
-For the second case, the default branch comes from `[repos.<name>]`, then `origin/HEAD`, then the repo's `HEAD`. bench can't use `.bench.toml` to find `.bench.toml`. It never reads a directory git doesn't list as a worktree.
+For the second case, the default branch comes from `[repos.<name>]`, then the `HEAD` of the remote, then the repo's `HEAD`. The `remote` comes from `[repos.<name>]` or your global config. bench can't use `.bench.toml` to find `.bench.toml`. It never reads a directory git doesn't list as a worktree.
 
 `bench config show` names a committed file as `<repo>@HEAD:.bench.toml`.
 
@@ -143,9 +145,25 @@ These work in `.bench.toml` and in `[repos.<name>]`:
 | --- | --- | --- | --- |
 | `default_branch` | string | see below | Main branch |
 | `protected_refs` | list of strings | `[]` | Branches to protect. See [Protected refs](#protected-refs) |
-| `worktree_dir` | string | global `worktree_dir` | Where `bench wt add` puts new worktrees, relative to the repo |
+| `worktree_dir` | string | global `worktree_dir` | Where `bench wt add` puts new worktrees. See [Worktree directory](#worktree-directory) |
+| `remote` | string | global `remote` | Git remote to compare with |
+| `merge_strategy` | string | global `merge_strategy` | `ff-only` or `rebase` |
 | `layout` | string or [layout](#layouts) | global `default_layout` | Name of a global layout, which must exist, or a layout of its own |
 | `hooks` | table | none | See [Hooks](#hooks) |
+
+### Worktree directory
+
+`bench wt add <name>` creates `<worktree_dir>/<name>`. `worktree_dir` can be:
+
+| Form | Example |
+| --- | --- |
+| Relative to the repo's root, also with `..` | `worktrees`, `../{{repo}}-worktrees` |
+| Absolute, or starting with `~/` | `/srv/worktrees/{{repo}}`, `~/worktrees/{{repo}}` |
+
+- `{{repo}}` is the directory name of the repo's root, without `.git` at the end. No other placeholder works here.
+- The directory doesn't have to exist.
+- In a normal clone, it must be outside the working tree. Otherwise `wt add` stops with `CONFIG_ERROR`. `../{{repo}}-worktrees` works for both bare repos and normal clones.
+- With a directory that several repos share, use `{{repo}}` to keep them apart.
 
 ### Layers
 
@@ -176,7 +194,7 @@ These are errors, because bench can't tell which one you mean:
 
 ### Default branch
 
-Without a configured `default_branch`, bench uses `origin/HEAD`, then the repo's `HEAD`. If neither names a branch, the default branch is unknown. bench never guesses `main` or `master`, and always shows where the answer comes from.
+Without a configured `default_branch`, bench uses the `HEAD` of the [`remote`](#global-config), such as `origin/HEAD`, then the repo's `HEAD`. If neither names a branch, the default branch is unknown. bench never guesses `main` or `master`, and always shows where the answer comes from.
 
 ### Hooks
 
@@ -189,7 +207,7 @@ Each phase takes a list of hooks, in order: `post_add`, `pre_merge`, `pre_remove
 | `timeout_ms` | whole number above 0 | none | Time limit in milliseconds |
 | `fail_closed` | boolean | `true` | Whether a failing hook stops the operation |
 
-`bench wt add` runs `post_add` in the new worktree. `bench wt remove` runs `pre_remove` in the worktree before it removes anything. `bench wt merge` runs `pre_merge` after the rebase and before the target moves, and `post_merge` after it moved. Both run in the worktree of the merged branch, and neither runs when there is nothing to merge.
+`bench wt add` runs `post_add` in the new worktree. `bench wt remove` runs `pre_remove` in the worktree before it removes anything. `bench wt merge` runs `pre_merge` after the rebase, if there is one, and before the target moves, and `post_merge` after it moved. Both run in the worktree of the merged branch, and neither runs when there is nothing to merge.
 
 Hooks run one after the other, without a shell and without input. bench shows their output when they are done. The first one that fails stops the rest, unless it has `fail_closed = false`: then bench warns and goes on. A program that is missing or too slow counts as failed. On a timeout, bench also ends what the hook started.
 

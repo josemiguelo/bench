@@ -23,6 +23,7 @@ export const wtAdd = defineCommand({
     branch: { type: "value", valueName: "branch", summary: "Branch to create or check out (default: <name>)" },
     base: { type: "value", valueName: "ref", summary: "Start the new branch here (default: the default branch)" },
     existing: { type: "boolean", summary: "Check out a branch that already exists" },
+    track: { type: "boolean", summary: "Set upstream tracking on the new branch when basing on a remote ref" },
     ...CHANGE_FLAGS,
   },
   args: [{ name: "name", required: true }],
@@ -33,14 +34,19 @@ export const wtAdd = defineCommand({
         hint: "An existing branch already has its commits. Leave out one of them.",
       });
     }
+    if (flags.existing && flags.track) {
+      throw new BenchError("USAGE_ERROR", "You can't use '--track' with '--existing'.", {
+        hint: "'--track' is only for a new branch. Leave out one of them.",
+      });
+    }
     const target = await openTarget(input);
     const { workspace, location, repo, warnings } = target;
     const { git } = workspace;
 
     const prepare = async () => {
       const registered = await listRegistered(git, { ...repo, location });
-      const request = { handle: args.name, branch: flags.branch ?? args.name, base: flags.base, existing: flags.existing };
-      const plan = await planAdd(git, { ...repo, location }, registered, request);
+      const request = { handle: args.name, branch: flags.branch ?? args.name, base: flags.base, existing: flags.existing, track: flags.track };
+      const plan = await planAdd(git, { ...repo, location, home: workspace.home }, registered, request);
       const hooks = planPhase(target, input, "post_add", registered, plan);
       return { plan, hooks, blockers: [...plan.blockers, ...hooks.blockers] };
     };

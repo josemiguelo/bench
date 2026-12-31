@@ -55,6 +55,11 @@ export async function readSymbolicBranch(
   return result.ok && target.startsWith(prefix) ? target.slice(prefix.length) : null;
 }
 
+/** The branch the HEAD of a remote points at. Null when it isn't set. */
+export function readRemoteHead(git: Git, location: RepoLocation, remote: string): Promise<string | null> {
+  return readSymbolicBranch(git, location, `refs/remotes/${remote}/HEAD`, `refs/remotes/${remote}/`);
+}
+
 /** Reads a file from the commit at HEAD. Returns undefined when HEAD or the file doesn't exist. */
 export async function readFileAtHead(
   git: Git,
