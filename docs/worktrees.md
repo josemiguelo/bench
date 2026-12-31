@@ -49,6 +49,7 @@ bench wt add fix --plan                         # show what would happen
 
 - The worktree goes in `<worktree_dir>/<name>`. Set [`worktree_dir`](config.md#worktree-directory) in your global config or in the repo's `.bench.toml`. It has no default: without it, `add` stops with `CONFIG_ERROR`. No other command needs it.
 - In a normal clone, `worktree_dir` must be outside the working tree, for example `../{{repo}}-worktrees`.
+- A `worktree_dir` from the repo's own `.bench.toml` can lead out of the repo only if you [trust](config.md#trust) it.
 - `<name>` starts with a letter or digit and uses only letters, digits, `.`, `_`, and `-`.
 - If bench doesn't know the default branch, pass `--base`.
 - A new branch has no upstream, even when the base is a remote branch. `--track` makes the base its upstream. It needs a branch as the base, and doesn't work with `--existing`.

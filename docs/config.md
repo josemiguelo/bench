@@ -163,6 +163,7 @@ These work in `.bench.toml` and in `[repos.<name>]`:
 - `{{repo}}` is the directory name of the repo's root, without `.git` at the end. No other placeholder works here.
 - The directory doesn't have to exist.
 - In a normal clone, it must be outside the working tree. Otherwise `wt add` stops with `CONFIG_ERROR`. `../{{repo}}-worktrees` works for both bare repos and normal clones.
+- A `.bench.toml` can only lead out of the repo if you [trust](#trust) it. Your global config, with `[repos.<name>]`, always can.
 - With a directory that several repos share, use `{{repo}}` to keep them apart.
 
 ### Layers
@@ -239,7 +240,9 @@ A `.bench.toml` can name commands, and anyone who can change the repo can change
 
 Hooks from your global config always run. Hooks from a `.bench.toml` run only in a trusted repo. Otherwise bench stops with `UNTRUSTED_HOOK`, and never skips them silently. It also stops when an untrusted `.bench.toml` turns off hooks you set in `[repos.<name>]`.
 
-A layout written in a `.bench.toml` works the same way: if it runs commands, bench opens it only in a trusted repo.
+A layout that a `.bench.toml` writes or names works the same way: if it runs commands, bench opens it only in a trusted repo.
+
+A `worktree_dir` in a `.bench.toml` can lead out of the repo only in a trusted repo. Otherwise `bench wt add` stops with `CONFIG_ERROR`.
 
 `bench config show` and `--json` report `trusted`.
 

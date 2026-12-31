@@ -15,6 +15,12 @@ export interface MutableRepo extends InventoryRepo {
   worktree_dir?: string;
   /** The user's home directory, for `~`. */
   home?: string;
+  /** The repo's own config file. Null when it has none. */
+  bench_file: string | null;
+  /** Whether that file may put worktrees outside the repo. */
+  trusted: boolean;
+  /** The file that sets worktree_dir. */
+  origins: { worktree_dir?: string };
 }
 
 export interface AddRequest {
@@ -284,7 +290,7 @@ async function checkMerged(
 }
 
 /** The canonical directory for new worktrees. It doesn't have to exist: git creates it. */
-function worktreeParent({ location, worktree_dir, home }: MutableRepo): string {
+function worktreeParent({ location, worktree_dir, home, bench_file, trusted, origins }: MutableRepo): string {
   if (worktree_dir === undefined) {
     throw new BenchError("CONFIG_ERROR", "bench doesn't know where to put worktrees for this repo: worktree_dir isn't set.", {
       hint: location.bare
@@ -300,6 +306,10 @@ function worktreeParent({ location, worktree_dir, home }: MutableRepo): string {
   if (!location.bare && isInside(location.root, parent)) {
     const message = `worktree_dir '${worktree_dir}' is inside the working tree of ${location.root}, so its worktrees would show up as files there.`;
     throw new BenchError("CONFIG_ERROR", message, { hint: OUTSIDE_HINT });
+  }
+  if (!trusted && origins.worktree_dir === bench_file && !isInside(location.root, parent)) {
+    const message = `worktree_dir '${worktree_dir}' in ${bench_file} leaves the repo, to ${parent}, but you don't trust this repo.`;
+    throw new BenchError("CONFIG_ERROR", message, { hint: "Read the file. Then add the repo to trusted_roots in your global config." });
   }
   return parent;
 }

@@ -4,7 +4,7 @@ import { BenchError } from "../core/errors.ts";
 import { isSafeId } from "../core/names.ts";
 import type { ResolvedRepo } from "../repos/resolve.ts";
 
-export interface ViewTab {
+export interface SpaceTab {
   name: string;
   /** Null for a plain shell, or when the tab has a role. */
   argv: string[] | null;
@@ -13,14 +13,14 @@ export interface ViewTab {
   focus: boolean;
 }
 
-export interface ViewLayout {
+export interface SpaceLayout {
   /** Null for a repo's own layout, and for the plain tab bench falls back to. */
   name: string | null;
   /** The file that declares it. Null for the fallback. */
   source: string | null;
   /** For the tab with the agent role. Null without such a tab, and when nothing names an agent. */
   agent: string | null;
-  tabs: ViewTab[];
+  tabs: SpaceTab[];
 }
 
 export interface LayoutRequest {
@@ -34,15 +34,18 @@ export interface LayoutRequest {
 }
 
 /** Picks the layout and its agent. Throws rather than running anything you don't trust. */
-export function resolveLayout({ config, repo, layout: requested, agent: requestedAgent }: LayoutRequest): ViewLayout {
+export function resolveLayout({ config, repo, layout: requested, agent: requestedAgent }: LayoutRequest): SpaceLayout {
   if (requestedAgent !== undefined && !isSafeId(requestedAgent)) {
     throw new BenchError("USAGE_ERROR", `'${requestedAgent}' isn't a valid agent name.`, {
       hint: "Pass only a name, such as 'claude', without a path or arguments. Names start with a letter or digit and use only letters, digits, '.', '_', and '-'.",
     });
   }
   const { layout, name, source } = chooseLayout(config, repo, requested);
-  if (repo !== null && source !== null && source === repo.bench_file && !repo.trusted && layout.tabs.some(runsSomething)) {
-    throw new BenchError("UNTRUSTED_LAYOUT", `The layout in ${source} runs commands, but you don't trust this repo.`, {
+  // Also when it names one of your layouts: that still lets the repo decide what runs.
+  const chosenByRepo = repo !== null && requested === undefined && repo.origins.layout !== undefined && repo.origins.layout === repo.bench_file;
+  if (chosenByRepo && !repo.trusted && layout.tabs.some(runsSomething)) {
+    const which = name === null ? `The layout in ${repo.bench_file}` : `The layout '${name}', which ${repo.bench_file} chooses,`;
+    throw new BenchError("UNTRUSTED_LAYOUT", `${which} runs commands, but you don't trust this repo.`, {
       hint: "Read the layout. Then add the repo to trusted_roots in your global config, or pass '--layout <name>'.",
     });
   }
@@ -66,7 +69,7 @@ function chooseLayout(
   if (typeof chosen !== "string") return { layout: chosen, name: null, source: repo?.origins.layout ?? null };
 
   const layout = layouts.find(({ name }) => name === chosen);
-  // A named layout is always one of yours, whoever names it.
+  // A named layout is always declared in your config, whoever names it.
   if (layout !== undefined) return { layout, name: chosen, source: layout.source };
   const file = requested === undefined ? repo?.origins.layout : undefined;
   const names = layouts.map(({ name }) => name).join(", ");
@@ -82,6 +85,6 @@ function runsSomething({ command, role }: TabConfig): boolean {
   return command !== undefined || role !== undefined;
 }
 
-function resolveTab({ name, command, role, focus }: TabConfig): ViewTab {
+function resolveTab({ name, command, role, focus }: TabConfig): SpaceTab {
   return { name, argv: command ?? null, role: role ?? null, focus };
 }

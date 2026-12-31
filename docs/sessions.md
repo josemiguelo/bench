@@ -34,7 +34,7 @@ There are two forms. Mixing them is a `USAGE_ERROR`.
 | Command | `bench session open [<name>]` | `bench session open --cwd <dir>` |
 | Opens | The worktree with that directory name or branch, or the one you are in | Any directory that exists |
 | Other repo | `--repo <path\|name>` | Not allowed |
-| Name of the space | `<repo> <worktree>`, such as `app fix` | The directory's name, or `--name` |
+| Name of the space, without `--name` | `<repo> <worktree>`, such as `app fix` | The directory's name |
 
 The worktree has to exist. Create it first with [`bench wt add`](worktrees.md#add-a-worktree).
 
@@ -42,10 +42,12 @@ The worktree has to exist. Create it first with [`bench wt add`](worktrees.md#ad
 | --- | --- |
 | No space with this name | Creates it with all tabs, then shows the tab with `focus`, or else the first one |
 | One, on the same directory | Shows it. Its tabs stay as they are |
-| One, on another directory or another machine | Refuses with `VIEW_CONFLICT` |
-| More than one | Refuses with `VIEW_CONFLICT` |
+| One, on another directory or another machine | Refuses with `MUX_CONFLICT` |
+| More than one | Refuses with `MUX_CONFLICT` |
 
-`--background` opens the space without showing it.
+`--name <space>` gives the space another name. `bench session close` then needs that name too: `--name <space>`.
+
+`--dont-focus` opens the space without showing it. The focus stays where it is.
 
 If a tab can't be created, the space stays open with the tabs it has. bench exits 1 and tells you how to close it.
 
@@ -68,7 +70,7 @@ The first match wins:
 
 **Agents.** The agent for that tab is `--agent`, then `default_agent` in your global config. `--agent` takes a name, such as `claude`, not a path or arguments. Without a tab with this role, `--agent` is a `USAGE_ERROR`.
 
-**Trust.** A layout written in a repo's `.bench.toml` can run commands or have a tab with a `role` only if the repo is in your [`trusted_roots`](config.md#trust). Otherwise bench stops with `UNTRUSTED_LAYOUT`. Layouts in your global config always work, also when a repo picks one by name.
+**Trust.** A repo's `.bench.toml` can choose a layout that runs commands or has a tab with a `role` only if the repo is in your [`trusted_roots`](config.md#trust). Otherwise bench stops with `UNTRUSTED_LAYOUT`, whether the file writes the layout itself or names one of yours. A layout you choose always works: with `--layout`, in `[repos.<name>]`, or as `default_layout`. So does one with only plain shells.
 
 ## Open a tab
 
@@ -82,8 +84,10 @@ bench session open-tab --space app --name logs --cwd . -- sh -c 'tail -f *.log |
 | `--space` | Id or name of the space. bench tries the id first |
 | `--name`, `--cwd` | Name of the tab, and the directory it starts in |
 | `-- <args>...` | What to run, directly and without a shell. Without it, a plain shell |
-| `--select` | Shows the tab. Otherwise it opens in the background |
-| `--ensure` | Uses a tab that already has this name. Otherwise that is `VIEW_EXISTS`. bench doesn't check what runs in it |
+| `--select` | Shows the tab. Otherwise the focus stays where it is |
+| `--ensure` | Uses a tab that already has this name. Otherwise that is `MUX_EXISTS`. bench doesn't check what runs in it. More than one such tab is always a `MUX_CONFLICT` |
+
+bench doesn't open or close tabs in a space on another machine. That is a `MUX_CONFLICT`.
 
 ## Close a space
 
@@ -123,7 +127,7 @@ bench session close-tab --id <tab-id>
 Closing a tab ends its terminals.
 
 - Pass either `--id` alone, or both `--space` and `--name`. `--space` takes an id or a name.
-- If more than one tab in the space has the name, bench refuses with `VIEW_CONFLICT` and lists their ids.
+- If more than one tab in the space has the name, bench refuses with `MUX_CONFLICT` and lists their ids.
 - `--if-open` accepts that there is no such tab or space. It never hides other problems.
 
 ## Plans
@@ -138,7 +142,7 @@ A connector teaches bench one multiplexer.
 | --- | --- |
 | `herdr` | [Herdr](connectors/herdr.md) |
 
-The rules on this page are the same for every connector: when to reuse a space, what counts as a conflict, what `--ensure` and `--if-open` accept, and what `--plan` may do. They are in `src/mux/views.ts`. A connector only does single steps.
+The rules on this page are the same for every connector: when to reuse a space, what counts as a conflict, what `--ensure` and `--if-open` accept, and what `--plan` may do. They are in `src/mux/spaces.ts`. A connector only does single steps.
 
 ### Add one
 
@@ -161,7 +165,7 @@ What bench relies on:
 - **Creating never moves the focus.** bench shows the right tab once all of them are there.
 - **`argv` runs directly.** Never join it into a shell line. If the multiplexer only takes a shell line, quote each argument.
 - **`cwd` is where the space was opened**, not where its terminal is now. Leave it out when you can't tell. bench then refuses to reuse the space.
-- **`machine` is set for a space on another computer.** bench never reuses those.
+- **`machine` is set for a space on another computer.** bench never reuses those, or opens or closes tabs in them.
 - **Everything about the multiplexer stays in its connector**: programs, environment variables, and hints. A test checks this for `herdr`. Extend it for yours.
 
 For tmux, for example, a space could be a session and a tab a window.

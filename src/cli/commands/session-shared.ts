@@ -1,8 +1,8 @@
 import { BenchError } from "../../core/errors.ts";
-import { resolveLayout, type ViewLayout, type ViewTab } from "../../mux/layout.ts";
+import { resolveLayout, type SpaceLayout, type SpaceTab } from "../../mux/layout.ts";
 import { createMux } from "../../mux/registry.ts";
 import type { MuxConnector } from "../../mux/types.ts";
-import { openSpace, planSpace } from "../../mux/views.ts";
+import { openSpace, planSpace } from "../../mux/spaces.ts";
 import type { FlagValues } from "../args.ts";
 import type { CommandInput } from "../command.ts";
 import { type Field, formatArgv, formatBlock, formatOutcome, withOrigin } from "../format.ts";
@@ -19,7 +19,7 @@ export const MUX_FLAGS = {
 export const LAYOUT_FLAGS = {
   layout: { type: "value", valueName: "name", summary: "Use this layout from your global config" },
   agent: { type: "value", valueName: "name", summary: "Agent to run in the layout's role = 'agent' tab" },
-  background: { type: "boolean", summary: "Open the space without showing it" },
+  "dont-focus": { type: "boolean", summary: "Leave the focus where it is, and don't show the space" },
 } as const satisfies DocumentedFlags;
 
 type MuxInput = Pick<CommandInput, "env" | "cwd"> & { flags: FlagValues<typeof MUX_FLAGS> };
@@ -30,24 +30,24 @@ export function chooseMux({ flags, env, cwd }: MuxInput, config: { mux?: string 
 }
 
 /** A space to open. */
-export interface View {
+export interface SpaceSpec {
   name: string;
   cwd: string;
   select: boolean;
-  layout: ViewLayout;
+  layout: SpaceLayout;
 }
 
-/** The view of a worktree, before it is opened. Throws when bench can't use its layout. */
-export function viewOf(
-  { flags }: { flags: FlagValues<typeof LAYOUT_FLAGS> },
+/** The space a worktree gets. Throws when bench can't use its layout. */
+export function worktreeSpec(
+  { flags }: { flags: FlagValues<typeof LAYOUT_FLAGS> & { name?: string } },
   { workspace, repo }: Pick<ChangeTarget, "workspace" | "repo">,
   worktree: { handle: string; path: string },
-): View {
+): SpaceSpec {
   const layout = resolveLayout({ config: workspace.config, repo, layout: flags.layout, agent: flags.agent });
-  return { name: spaceName(repo, worktree), cwd: worktree.path, select: !flags.background, layout };
+  return { name: flags.name ?? spaceName(repo, worktree), cwd: worktree.path, select: !flags["dont-focus"], layout };
 }
 
-/** The name of the space a worktree gets. */
+/** The name of a worktree's space, unless `--name` gives another. */
 export function spaceName(repo: { name: string }, { handle }: { handle: string }): string {
   return `${repo.name} ${handle}`;
 }
@@ -62,22 +62,22 @@ export async function attempt<T>(work: () => T | Promise<T>): Promise<T | BenchE
   }
 }
 
-export interface ViewPlan {
+export interface SpacePlan {
   mux: string;
-  view: View;
+  space: SpaceSpec;
   data: object;
   action: "create" | "reuse" | "unknown";
   /** It can't open as planned, or bench can't ask the multiplexer. */
   error?: BenchError;
 }
 
-/** Looks up what opening the view would do. Works when the multiplexer isn't running, and then says why it can't tell. */
-export async function planView(mux: MuxConnector, view: View): Promise<ViewPlan> {
-  const found = await attempt(() => planSpace(mux, view));
+/** Looks up what opening the space would do. Works when the multiplexer isn't running, and then says why it can't tell. */
+export async function planSpaceSpec(mux: MuxConnector, space: SpaceSpec): Promise<SpacePlan> {
+  const found = await attempt(() => planSpace(mux, space));
   const error = found instanceof BenchError ? found : undefined;
   const existing = found instanceof BenchError ? undefined : found;
   const action = error !== undefined ? "unknown" : existing === undefined ? "create" : "reuse";
-  const { name, cwd, select, layout } = view;
+  const { name, cwd, select, layout } = space;
   const data = {
     mux: mux.name,
     action,
@@ -89,15 +89,15 @@ export async function planView(mux: MuxConnector, view: View): Promise<ViewPlan>
     tabs: layout.tabs,
     ...(error !== undefined && { error: { code: error.code, message: error.message, ...(error.hint !== undefined && { hint: error.hint }) } }),
   };
-  return { mux: mux.name, view, data, action, error };
+  return { mux: mux.name, space, data, action, error };
 }
 
-function describeLayout({ name, source, agent }: ViewLayout) {
+function describeLayout({ name, source, agent }: SpaceLayout) {
   return { name, source, agent };
 }
 
-export function viewPlanFields(style: Style, { mux, view, action, error }: ViewPlan): Field[] {
-  const { name, cwd, select, layout } = view;
+export function spacePlanFields(style: Style, { mux, space, action, error }: SpacePlan): Field[] {
+  const { name, cwd, select, layout } = space;
   const notes = {
     create: style.dim("(new)"),
     reuse: style.dim("(already open, its tabs stay as they are)"),
@@ -107,34 +107,34 @@ export function viewPlanFields(style: Style, { mux, view, action, error }: ViewP
     ["mux", mux],
     ["space", `${style.accent(name)} ${notes[action]}`],
     ["space cwd", cwd],
-    ["show it", select ? "yes" : style.dim("no, stays in the background")],
+    ["show it", select ? "yes" : style.dim("no, the focus stays where it is")],
     ["layout", withOrigin(style, layout.name ?? (layout.source === null ? style.dim("none, one plain shell") : "the repo's own"), layout.source ?? undefined)],
-    ["tabs", layout.tabs.map((tab) => formatViewTab(style, tab, layout.agent))],
+    ["tabs", layout.tabs.map((tab) => formatSpaceTab(style, tab, layout.agent))],
   ];
 }
 
-function formatViewTab(style: Style, { name, argv, role, focus }: ViewTab, agent: string | null): string {
+function formatSpaceTab(style: Style, { name, argv, role, focus }: SpaceTab, agent: string | null): string {
   const runs = role !== null ? `role ${style.accent(role)}${agent === null ? "" : ` (${style.bold(agent)})`}` : argv === null ? style.dim("shell") : formatArgv(style, argv);
   return `${style.bold(name)}: ${runs}${focus ? ` ${style.badge("focus")}` : ""}`;
 }
 
 /** Why bench can't open the layout yet. Undefined when it can. */
-export function layoutBlocker({ tabs }: ViewLayout): BenchError | undefined {
+export function layoutBlocker({ tabs }: SpaceLayout): BenchError | undefined {
   if (!tabs.some(({ role }) => role === "agent")) return undefined;
   return new BenchError("NOT_IMPLEMENTED", "Launching tabs with role = 'agent' isn't implemented yet.", {
     hint: "Use a literal command or plain shell tab until agent launching is implemented.",
   });
 }
 
-export interface ViewReport {
+export interface SpaceReport {
   data: object;
   human: string;
   error?: BenchError;
 }
 
-/** Opens the view. Throws when nothing was opened; `error` means that only part of it worked. */
-export async function openView(style: Style, mux: MuxConnector, view: View): Promise<ViewReport> {
-  const { name, cwd, select, layout } = view;
+/** Opens the space. Throws when nothing was opened; `error` means that only part of it worked. */
+export async function openSpaceSpec(style: Style, mux: MuxConnector, space: SpaceSpec): Promise<SpaceReport> {
+  const { name, cwd, select, layout } = space;
   // Before the multiplexer does anything, so the tab never opens as a plain shell.
   const blocker = layoutBlocker(layout);
   if (blocker !== undefined) throw blocker;

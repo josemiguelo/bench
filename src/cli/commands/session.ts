@@ -6,7 +6,7 @@ import { findRepo, type RepoLocation } from "../../git/repo.ts";
 import { listRegistered, type RegisteredWorktree } from "../../git/worktrees.ts";
 import { resolveLayout } from "../../mux/layout.ts";
 import type { MuxConnector } from "../../mux/types.ts";
-import { type CloseRequest, closeSpace, closeTab, openTab, planClose, planCloseTab, planTab } from "../../mux/views.ts";
+import { type CloseRequest, closeSpace, closeTab, openTab, planClose, planCloseTab, planTab } from "../../mux/spaces.ts";
 import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
 import type { FlagValues } from "../args.ts";
 import { type CommandInput, type CommandResult, defineCommand } from "../command.ts";
@@ -18,12 +18,12 @@ import {
   LAYOUT_FLAGS,
   layoutBlocker,
   MUX_FLAGS,
-  openView,
-  planView,
+  openSpaceSpec,
+  planSpaceSpec,
   spaceName,
-  type View,
-  viewOf,
-  viewPlanFields,
+  spacePlanFields,
+  type SpaceSpec,
+  worktreeSpec,
 } from "./session-shared.ts";
 import { CONFIG_FLAGS, homeWarnings, openGlobalConfig, type OpenedWorkspace, openWorkspace, REPO_FLAGS } from "./shared.ts";
 import { summarize, withoutRepeats } from "./wt.ts";
@@ -36,7 +36,7 @@ export const sessionOpen = defineCommand({
   flags: {
     ...REPO_FLAGS,
     cwd: { type: "value", valueName: "dir", summary: "Open this directory instead of a worktree" },
-    name: { type: "value", valueName: "space", summary: "With --cwd: name of the space (default: the directory's name)" },
+    name: { type: "value", valueName: "space", summary: "Name of the space (default: '<repo> <worktree>', or with --cwd the directory's name)" },
     ...LAYOUT_FLAGS,
     ...MUX_FLAGS,
     plan: PLAN_FLAG,
@@ -46,27 +46,23 @@ export const sessionOpen = defineCommand({
   async run(input): Promise<CommandResult> {
     const { flags, args, style } = input;
     if (flags.cwd !== undefined) rejectWorktree(input, "--cwd");
-    else if (flags.name !== undefined) {
-      throw new BenchError("USAGE_ERROR", "'--name' only works together with '--cwd'.", {
-        hint: "The space of a worktree is always named '<repo> <worktree>'.",
-      });
-    }
-    const { mux, view, details, warnings } =
-      flags.cwd === undefined ? await worktreeView(input, args.name) : await cwdView(input, flags.cwd);
+    if (flags.name !== undefined) checkName(flags.name);
+    const { mux, space, details, warnings } =
+      flags.cwd === undefined ? await worktreeSource(input, args.name) : await cwdSource(input, flags.cwd);
     if (flags.plan) {
-      const plan = await planView(mux, view);
-      const blockers = [layoutBlocker(view.layout), plan.error].filter((blocker) => blocker !== undefined);
+      const plan = await planSpaceSpec(mux, space);
+      const blockers = [layoutBlocker(space.layout), plan.error].filter((blocker) => blocker !== undefined);
       return {
-        data: { ...details, plan: true, view: plan.data, ...describeBlockers(blockers) },
-        human: formatBlock(style, `${style.section("Plan:")} open space '${style.accent(view.name)}'`, [
-          ...viewPlanFields(style, plan),
+        data: { ...details, plan: true, space: plan.data, ...describeBlockers(blockers) },
+        human: formatBlock(style, `${style.section("Plan:")} open space '${style.accent(space.name)}'`, [
+          ...spacePlanFields(style, plan),
           ...planFields(style, [], blockers),
         ]),
         warnings,
       };
     }
-    const { data, human, error } = await openView(style, mux, view);
-    return { data: { ...details, view: data }, human, error, warnings };
+    const { data, human, error } = await openSpaceSpec(style, mux, space);
+    return { data: { ...details, space: data }, human, error, warnings };
   },
 });
 
@@ -74,15 +70,15 @@ type OpenInput = Pick<CommandInput, "env" | "cwd"> & {
   flags: FlagValues<typeof REPO_FLAGS & typeof LAYOUT_FLAGS & typeof MUX_FLAGS & typeof CONFIG_FLAGS> & { name?: string };
 };
 
-interface ViewSource {
+interface SpaceSource {
   mux: MuxConnector;
-  view: View;
+  space: SpaceSpec;
   /** What the space is for, as JSON. */
   details: object;
   warnings: string[];
 }
 
-async function worktreeView(input: OpenInput, name: string | undefined): Promise<ViewSource> {
+async function worktreeSource(input: OpenInput, name: string | undefined): Promise<SpaceSource> {
   const target = await openTarget(input);
   const { workspace, repo } = target;
   const worktree = await findRegistered(target, name);
@@ -93,16 +89,16 @@ async function worktreeView(input: OpenInput, name: string | undefined): Promise
   }
   return {
     mux: chooseMux(input, workspace.config),
-    view: viewOf(input, target, worktree),
+    space: worktreeSpec(input, target, worktree),
     details: { kind: "worktree", repo: summarize(repo), worktree },
     warnings: withoutRepeats(target.warnings),
   };
 }
 
-async function cwdView(input: OpenInput, dir: string): Promise<ViewSource> {
+async function cwdSource(input: OpenInput, dir: string): Promise<SpaceSource> {
   const { flags } = input;
   const cwd = existingDirectory(input, dir);
-  const name = flags.name === undefined ? basename(cwd) : checkName(flags.name);
+  const name = flags.name ?? basename(cwd);
   if (name === "") throw new BenchError("USAGE_ERROR", `${cwd} has no name of its own, so bench needs '--name'.`);
 
   const workspace = await openWorkspace(input);
@@ -112,7 +108,7 @@ async function cwdView(input: OpenInput, dir: string): Promise<ViewSource> {
   const layout = resolveLayout({ config: workspace.config, repo, layout: flags.layout, agent: flags.agent });
   return {
     mux,
-    view: { name, cwd, select: !flags.background, layout },
+    space: { name, cwd, select: !flags["dont-focus"], layout },
     details: { kind: "cwd" },
     warnings: withoutRepeats([...homeWarnings(workspace.homes), ...(repo?.warnings ?? [])]),
   };

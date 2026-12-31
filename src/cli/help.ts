@@ -104,7 +104,7 @@ export function groupHelp(style: Style, group: CommandGroup): string {
   ].join("\n");
 }
 
-/** The command line for a command, such as `bench wt show <repo> <name> [flags]`. */
+/** The command line for a command, such as `bench wt add <name> [flags]`. */
 export function commandUsage(path: string, args: readonly ArgumentSpec[], passthrough = false): string {
   const names = args.map(({ name, required }) => (required ? `<${name}>` : `[<${name}>]`));
   return ["bench", path, ...names, "[flags]", ...(passthrough ? ["[-- <args>...]"] : [])].join(" ");

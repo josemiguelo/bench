@@ -16,7 +16,7 @@ const newFixture = () => new RepoFixture(join(scratch, `repo-${++count}`));
 
 async function configure(fixture: RepoFixture, overrides: Partial<MutableRepo> = {}): Promise<MutableRepo> {
   const location = await openRepo(runner, fixture.path);
-  return { location, default_branch: "main", remote: "origin", protected_refs: ["main"], worktree_dir: "all_worktrees", ...overrides };
+  return { location, default_branch: "main", remote: "origin", protected_refs: ["main"], worktree_dir: "all_worktrees", bench_file: null, trusted: false, origins: {}, ...overrides };
 }
 
 async function add(repo: MutableRepo, handle: string, request: Partial<AddRequest> = {}) {
@@ -109,6 +109,25 @@ describe("planAdd", () => {
       expect(git(plan.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe(`x${index}`);
     }
     await expect(add(await configure(fixture, { worktree_dir: "~/x" }), "y")).rejects.toMatchObject({ code: "CONFIG_ERROR", message: expect.stringContaining("HOME") });
+  });
+
+  test("an untrusted repo's own file can't put worktrees outside of it", async () => {
+    const fixture = newFixture();
+    const bench_file = join(fixture.worktree("main"), ".bench.toml");
+    const own = { bench_file, origins: { worktree_dir: bench_file } };
+    mkdirSync(join(scratch, "linked"), { recursive: true });
+    symlinkSync(join(scratch, "linked"), join(fixture.path, "out"));
+    for (const worktree_dir of ["../trees", join(scratch, "abs-trees"), "~/trees", "out/deeper"]) {
+      const at = async (overrides: Partial<MutableRepo>) => add(await configure(fixture, { worktree_dir, home: scratch, ...overrides }), "x");
+      await expect(at(own)).rejects.toMatchObject({
+        code: "CONFIG_ERROR",
+        message: expect.stringContaining(`worktree_dir '${worktree_dir}' in ${bench_file} leaves the repo`),
+        hint: expect.stringContaining("trusted_roots"),
+      });
+      expect((await at({ ...own, trusted: true })).blockers).toEqual([]);
+      expect((await at({ bench_file, origins: { worktree_dir: "/config/config.toml" } })).blockers).toEqual([]);
+    }
+    expect((await add(await configure(fixture, { worktree_dir: "trees", ...own }), "x")).blockers).toEqual([]);
   });
 
   test("{{repo}} leaves out the .git of a bare repo", async () => {

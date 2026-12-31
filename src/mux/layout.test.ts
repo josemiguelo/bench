@@ -36,7 +36,7 @@ describe("which layout", () => {
     const own = { tabs: [tab("own")] };
     expect(resolveLayout({ config, repo: repo(own), layout: "flag" })).toMatchObject({ name: "flag", source: GLOBAL });
     expect(resolveLayout({ config, repo: repo(own) })).toMatchObject({ name: null, source: BENCH, tabs: [{ name: "own" }] });
-    expect(resolveLayout({ config, repo: repo("flag") })).toMatchObject({ name: "flag", source: GLOBAL });
+    expect(resolveLayout({ config, repo: repo("flag", true) })).toMatchObject({ name: "flag", source: GLOBAL });
     expect(resolveLayout({ config, repo: null })).toMatchObject({ name: "global" });
   });
 
@@ -70,9 +70,21 @@ describe("trust", () => {
     expect(resolveLayout({ config, repo: repo(own, false, GLOBAL) }).tabs).toHaveLength(2);
   });
 
-  test("accepts plain tabs, and your own layout by name", () => {
+  test.each(["flag", "ai"])("refuses an untrusted repo that names your layout '%s', which runs something", (name) => {
+    const refused = { code: "UNTRUSTED_LAYOUT", message: expect.stringContaining(`The layout '${name}', which ${BENCH} chooses,`) };
+    expect(caught({ config, repo: repo(name) })).toMatchObject(refused);
+    expect(resolveLayout({ config, repo: repo(name, true) }).name).toBe(name);
+    // You name it yourself, in [repos.<name>], with --layout, or as default_layout.
+    expect(resolveLayout({ config, repo: repo(name, false, GLOBAL) }).name).toBe(name);
+    expect(resolveLayout({ config, repo: repo(name), layout: name }).name).toBe(name);
+    const unset = { trusted: false, bench_file: BENCH, origins: {} };
+    expect(resolveLayout({ config: { ...config, default_layout: name }, repo: unset }).name).toBe(name);
+    expect(resolveLayout({ config: { ...config, default_layout: name }, repo: { ...unset, bench_file: null } }).name).toBe(name);
+  });
+
+  test("accepts plain tabs, also in your own layout by name", () => {
     expect(resolveLayout({ config, repo: repo({ tabs: [tab("plain")] }) }).tabs).toEqual([{ name: "plain", argv: null, role: null, focus: false }]);
-    expect(resolveLayout({ config, repo: repo("flag") }).tabs[0]?.argv).toEqual(["vi"]);
+    expect(resolveLayout({ config, repo: repo("global") })).toMatchObject({ name: "global", source: GLOBAL });
   });
 });
 

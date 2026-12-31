@@ -104,8 +104,8 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 
 | Command | `data` |
 | --- | --- |
-| `session open` | `kind`: `worktree`, with `repo` and `worktree`, or `cwd`, for `--cwd`. Then `view` (an opened space) |
-| `session open --plan` | `kind` and what comes with it, `plan` (always `true`), `view` (a planned space), `can_proceed`, `blockers[]` |
+| `session open` | `kind`: `worktree`, with `repo` and `worktree`, or `cwd`, for `--cwd`. Then `space` (an opened space) |
+| `session open --plan` | `kind` and what comes with it, `plan` (always `true`), `space` (a planned space), `can_proceed`, `blockers[]` |
 | `session open-tab` | `tab`: `mux`, `action` (`created` or `reused`), `space` (`id`, `name`), `id`, `name`, `cwd`, `argv` (null for a plain shell), `terminal` (null when reused or unknown), `selected` |
 | `session open-tab --plan` | `plan` (always `true`), `mux`, `action` (`create`, `reuse`, or `unknown`), `space` or null, `id` or null, the request, `can_proceed`, `blockers[]` |
 | `session close` | `mux`, `closed`, then `id` and `name`, or `reason`: `not_open` |
@@ -113,7 +113,7 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 | `session close-tab` | `mux`, `closed`, then `id`, `name`, and `space` (`id`, `name`), or `reason`: `not_open` |
 | `session close-tab --plan` | `plan` (always `true`), `mux`, `action` (`close`, `not_open`, or `unknown`), `tab` (`id`, `name`) or null, `space` (`id`, `name`) or null, `can_proceed`, `blockers[]` |
 
-`mux` is the name of the multiplexer. It is in every `view` and `tab` object, or next to `action` or `closed`.
+`mux` is the name of the multiplexer. It is in the `space` of `session open` and the `tab` of `session open-tab`, or next to `action` or `closed`.
 
 - **An opened space** has `mux`, `action` (`created` or `reused`), `id`, `name`, `cwd`, `selected`, `tabs[]` (`id`, `name`), and `layout` (`name`, `source`, `agent`, each can be null). `agent` is null unless a tab has `role = "agent"`. A reused space can have other tabs than the layout.
 - **A planned space** has `mux`, `action` (`create`, `reuse`, or `unknown`), `id` or null, `name`, `cwd`, `select`, `layout`, `tabs[]` (`name`, `argv`, `role`: `agent` or null, `focus`), and `error` when the action is `unknown`. A tab's `argv` is null for a plain shell, and when it has a `role`.
@@ -166,7 +166,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 
 - `file` is an absolute path. For a file read from a commit it is `<repo>@HEAD:.bench.toml`.
 - `field` is a path inside the file, such as `hooks.post_add[0].argv`. It is absent when the problem is the whole file.
-- `details` is absent when the problem isn't in a config file, such as a config or state directory bench can't use, or when `worktree_dir` isn't set or leads into a normal clone's working tree.
+- `details` is absent when the problem isn't in a config file, such as a config or state directory bench can't use, or when `worktree_dir` isn't set leads into a normal clone's working tree, or leaves an untrusted repo.
 
 ## Error codes
 
@@ -199,10 +199,10 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `MUX_NOT_CONFIGURED` | 1 | The command needs a terminal multiplexer, and neither `--mux`, `BENCH_MUX`, nor your config names one |
 | `UNKNOWN_MUX` | 1 | bench has no connector with the name from `--mux` or `BENCH_MUX` |
 | `MUX_ERROR` | 1 | bench can't reach the multiplexer, or it reports a problem |
-| `VIEW_NOT_FOUND` | 1 | The multiplexer has no such space or tab |
-| `VIEW_EXISTS` | 1 | The space already has a tab with this name |
-| `VIEW_CONFLICT` | 1 | More than one space or tab has this name, or the space is on another directory |
-| `UNTRUSTED_LAYOUT` | 1 | The layout in the repo's `.bench.toml` runs commands or has a tab with a `role`, and the repo isn't in `trusted_roots` |
+| `MUX_NOT_FOUND` | 1 | The multiplexer has no such space or tab |
+| `MUX_EXISTS` | 1 | The space already has a tab with this name |
+| `MUX_CONFLICT` | 1 | More than one space or tab has this name, or the space is on another directory or machine |
+| `UNTRUSTED_LAYOUT` | 1 | The layout that the repo's `.bench.toml` writes or names runs commands or has a tab with a `role`, and the repo isn't in `trusted_roots` |
 | `NOT_IMPLEMENTED` | 1 | Launching a tab with `role = "agent"` is planned but not available yet |
 | `INTERNAL_ERROR` | 1 | bench hit a bug |
 
@@ -225,11 +225,11 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 - Global flags can come anywhere before `--`. A command's own flags come after its name: `bench config show --config-dir <dir>`.
 - After the command name, flags and positional arguments can come in any order.
 - Boolean flags take no value: `--flag`, never `--flag=true`. Repeating one has no extra effect.
-- Value flags accept `--flag value`, `--flag=value`, `-f value`, and `-f=value`.
+- Value flags accept `--flag value` and `--flag=value`.
 - A value that starts with a dash needs `=`: `--flag=-x`. A lone `-` is a normal value.
 - Empty values are missing values.
 - Repeating a value flag is a `USAGE_ERROR`.
-- Short flags can't be combined (`-ab`) or joined to a value (`-fvalue`).
+- The only short flags are `-h` and `-V`. They can't be combined.
 
 ## The `--` separator
 

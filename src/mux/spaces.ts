@@ -1,6 +1,6 @@
 import { BenchError } from "../core/errors.ts";
 import { canonicalPrefix } from "../core/files.ts";
-import type { ViewTab } from "./layout.ts";
+import type { SpaceTab } from "./layout.ts";
 import type { MuxConnector, MuxSpace, MuxTab } from "./types.ts";
 
 // The safety rules for every multiplexer. The plan functions only read. Each operation starts with its plan, so both refuse the same things.
@@ -9,7 +9,7 @@ export interface SpaceRequest {
   name: string;
   /** Canonical. */
   cwd: string;
-  tabs: readonly ViewTab[];
+  tabs: readonly SpaceTab[];
   /** Show it. Otherwise the window stays where it is. */
   select: boolean;
 }
@@ -25,7 +25,7 @@ export interface OpenedSpace {
   error?: BenchError;
 }
 
-/** Finds the space `openSpace` would reuse. Throws VIEW_CONFLICT when the name stands for something else. */
+/** Finds the space `openSpace` would reuse. Throws MUX_CONFLICT when the name stands for something else. */
 export async function planSpace(mux: MuxConnector, { name, cwd }: Pick<SpaceRequest, "name" | "cwd">): Promise<MuxSpace | undefined> {
   const space = findByName(mux, await mux.listSpaces(), name);
   if (space !== undefined) checkCwd(space, cwd);
@@ -95,9 +95,14 @@ export async function planTab(
   const spaces = await mux.listSpaces();
   const space = findSpace(mux, spaces, ref);
   if (space === undefined) throw notFound(mux, ref);
-  const existing = space.tabs.find((tab) => tab.name === name);
+  checkLocal(space);
+  const matches = space.tabs.filter((tab) => tab.name === name);
+  if (matches.length > 1) {
+    throw duplicateTabs(space, name, matches, `Close or rename one of them in ${mux.name}, or choose another name.`);
+  }
+  const [existing] = matches;
   if (existing !== undefined && !ensure) {
-    throw new BenchError("VIEW_EXISTS", `The space '${space.name ?? space.id}' already has a tab '${name}'.`, {
+    throw new BenchError("MUX_EXISTS", `The space '${space.name ?? space.id}' already has a tab '${name}'.`, {
       hint: "Pass '--ensure' to use it, or choose another name.",
     });
   }
@@ -188,18 +193,15 @@ export async function planCloseTab(
   }
   const spaces = await mux.listSpaces();
   const space = byId ? spaces.find(({ tabs }) => tabs.some((tab) => tab.id === id)) : findSpace(mux, spaces, ref!);
+  if (space !== undefined) checkLocal(space);
   const matches = space?.tabs.filter((tab) => (byId ? tab.id === id : tab.name === name)) ?? [];
-  const [tab, ...others] = matches;
-  if (others.length > 0) {
-    throw new BenchError("VIEW_CONFLICT", `The space '${space!.name ?? space!.id}' has ${matches.length} tabs named '${name}': ${matches.map((match) => match.id).join(", ")}.`, {
-      hint: "Pass '--id' to say which one.",
-    });
-  }
+  if (matches.length > 1) throw duplicateTabs(space!, name!, matches, "Pass '--id' to say which one.");
+  const [tab] = matches;
   if (space !== undefined && tab !== undefined) return { space, tab };
   if (if_open) return undefined;
-  if (byId) throw new BenchError("VIEW_NOT_FOUND", `${mux.name} has no tab '${id}'.`);
+  if (byId) throw new BenchError("MUX_NOT_FOUND", `${mux.name} has no tab '${id}'.`);
   if (space === undefined) throw notFound(mux, ref!);
-  throw new BenchError("VIEW_NOT_FOUND", `The space '${space.name ?? space.id}' has no tab '${name}'.`);
+  throw new BenchError("MUX_NOT_FOUND", `The space '${space.name ?? space.id}' has no tab '${name}'.`);
 }
 
 export async function closeTab(mux: MuxConnector, request: CloseTabRequest): Promise<ClosedTab> {
@@ -224,8 +226,21 @@ function findByName(mux: MuxConnector, spaces: readonly MuxSpace[], name: string
   const [match, ...others] = spaces.filter((space) => space.name === name);
   if (others.length === 0) return match;
   const ids = [match!, ...others].map(({ id }) => id).join(", ");
-  throw new BenchError("VIEW_CONFLICT", `${mux.name} has ${others.length + 1} spaces named '${name}': ${ids}.`, {
+  throw new BenchError("MUX_CONFLICT", `${mux.name} has ${others.length + 1} spaces named '${name}': ${ids}.`, {
     hint: `Rename or close one of them in ${mux.name}.`,
+  });
+}
+
+function duplicateTabs(space: MuxSpace, name: string, tabs: readonly MuxTab[], hint: string): BenchError {
+  const ids = tabs.map(({ id }) => id).join(", ");
+  return new BenchError("MUX_CONFLICT", `The space '${space.name ?? space.id}' has ${tabs.length} tabs named '${name}': ${ids}.`, { hint });
+}
+
+/** Paths and commands are for this computer, so bench leaves the tabs of other machines alone. */
+function checkLocal({ id, name, machine }: MuxSpace): void {
+  if (machine === undefined) return;
+  throw new BenchError("MUX_CONFLICT", `The space '${name ?? id}' is on another machine, ${machine}.`, {
+    hint: "bench only opens and closes tabs in spaces on this computer.",
   });
 }
 
@@ -234,11 +249,11 @@ function checkCwd({ id, name, cwd, machine }: MuxSpace, expected: string): void 
   // The same path on another machine is another directory.
   if (machine === undefined && cwd !== undefined && canonicalPrefix(cwd) === wanted) return;
   const actual = cwd === undefined ? "no cwd" : machine === undefined ? `cwd ${cwd}` : `cwd ${cwd} on ${machine}`;
-  throw new BenchError("VIEW_CONFLICT", `The space '${name ?? id}' has ${actual}, not ${wanted}.`, {
+  throw new BenchError("MUX_CONFLICT", `The space '${name ?? id}' has ${actual}, not ${wanted}.`, {
     hint: "Close or rename that space, or use another name.",
   });
 }
 
 function notFound({ name }: MuxConnector, ref: string): BenchError {
-  return new BenchError("VIEW_NOT_FOUND", `${name} has no space '${ref}'.`, { hint: `Check the names of your spaces in ${name}.` });
+  return new BenchError("MUX_NOT_FOUND", `${name} has no space '${ref}'.`, { hint: `Check the names of your spaces in ${name}.` });
 }

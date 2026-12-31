@@ -43,7 +43,7 @@ export interface CreatedTab {
 }
 
 /**
- * What bench needs from a multiplexer: single steps, without any policy. views.ts decides what is
+ * What bench needs from a multiplexer: single steps, without any policy. spaces.ts decides what is
  * safe to reuse or close, so that is the same for all of them.
  *
  * Every method throws MUX_ERROR on failure, also when the multiplexer isn't running, and never
