@@ -37,25 +37,38 @@ export function resolveAgent(name: string, config: AgentConfig): ResolvedAgent {
   });
 }
 
-export interface AgentLaunch extends Pick<AgentContext, "session_id" | "resume_id"> {
+export interface AgentLaunch extends Pick<AgentContext, "session_id" | "resume_id" | "prompt"> {
   run_id: string;
   /** For the agent's hooks, which can run without your variables. */
   state_dir?: string;
 }
 
-/** The command for an agent in a home session. Its variables tell `bench agent record-run` which run it is. */
-export function managedArgv({ connector, command }: ResolvedAgent, session: NonNullable<AgentContext["session"]>, launch: AgentLaunch): string[] {
-  const { run_id, state_dir, session_id, resume_id } = launch;
-  return [
-    "env",
-    `BENCH_SESSION_ID=${session.id}`,
-    `BENCH_HOME=${session.home}`,
-    `BENCH_TOPIC=${session.topic}`,
-    `BENCH_AGENT=${connector.name}`,
-    `BENCH_RUN_ID=${run_id}`,
-    ...(state_dir ? [`BENCH_STATE_DIR=${state_dir}`] : []),
-    ...connector.buildArgv({ command, session, session_id, resume_id }),
-  ];
+export interface ManagedCommand {
+  /** They tell `bench agent record-run` which run it is. */
+  env: Record<string, string>;
+  argv: string[];
+}
+
+/** How to run an agent in a home session. */
+export function managedCommand({ connector, command }: ResolvedAgent, session: NonNullable<AgentContext["session"]>, launch: AgentLaunch): ManagedCommand {
+  const { run_id, state_dir, ...context } = launch;
+  return {
+    env: {
+      BENCH_SESSION_ID: session.id,
+      BENCH_HOME: session.home,
+      BENCH_TOPIC: session.topic,
+      BENCH_AGENT: connector.name,
+      BENCH_RUN_ID: run_id,
+      ...(state_dir && { BENCH_STATE_DIR: state_dir }),
+    },
+    argv: connector.buildArgv({ command, session, ...context }),
+  };
+}
+
+/** The same as one command, for a multiplexer that takes no variables. */
+export function managedArgv(agent: ResolvedAgent, session: NonNullable<AgentContext["session"]>, launch: AgentLaunch): string[] {
+  const { env, argv } = managedCommand(agent, session, launch);
+  return ["env", ...Object.entries(env).map(([name, value]) => `${name}=${value}`), ...argv];
 }
 
 /** The command for an agent in any other space. */

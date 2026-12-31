@@ -55,8 +55,8 @@ For a home session, the first match wins:
 4. `default_agent` in your global config
 
 - If there is none, that is a `CONFIG_ERROR`.
-- A session works with one agent. Another `--agent` is a `SESSION_AGENT_CONFLICT`.
-- If the home sets `allowed_agents`, every one of these has to be in it, also the one a saved session works with. If you take an agent off the list, its sessions don't open anymore.
+- A session works with one agent. Another `--agent` is a `SESSION_AGENT_CONFLICT`. To change it, [switch](#switch-to-another-agent).
+- If the home sets `allowed_agents`, every one of these has to be in it, also the one a saved session works with. If you take an agent off the list, its sessions don't open anymore until you switch them to another one.
 - `--no-mux-space` checks all of this and saves the agent. It launches when the session gets a space.
 - With a layout without a tab for an agent, none of this matters.
 
@@ -75,7 +75,51 @@ If the space is open already, bench shows it and launches nothing. For worktrees
 
 Since bench chooses the id for `claude`, it saves it at once. If you close the space before the conversation has a message, `claude` may not have kept it, and can't go back to it.
 
-### Report the conversation
+## Switch to another agent
+
+```sh
+bench agent swap codex                         # the session of this terminal
+bench agent swap codex --in hq/search --plan   # show what would run
+bench agent swap claude --fresh                # start a new conversation
+```
+
+`bench agent swap` runs another agent in the current terminal, wherever you are. It starts in the home's checkout, with the same [variables](#report-the-conversation) as an agent that `open` launches. From then on the session works with this agent, also when you open it again.
+
+The session keeps the conversation of every agent it had. When you swap back, the agent goes on with its own, unless you pass `--fresh`. That forgets the old conversation of this agent.
+
+| Flag | Meaning |
+| --- | --- |
+| `--in <home>/<topic>` | The session. Without it, [the usual rules](sessions.md#which-session) decide |
+| `--fresh` | Start a new conversation |
+| `--no-handoff` | Don't mention the [handoff](#handoffs) |
+| `--plan` | Show the agent, conversation, handoff, variables, and command. Changes nothing |
+
+- bench doesn't stop the agent you had. Quit it first, then swap in a shell of the session's space.
+- bench waits for the agent, passes signals on to it, and exits with its exit code. For an agent that a signal ended, that is 128 plus the signal's number. bench holds no lock meanwhile.
+- If the agent can't start, that is an `AGENT_ERROR`, and the session keeps the agent it had.
+- The agent needs the terminal, so `--json` only works together with `--plan`.
+
+### Handoffs
+
+A handoff is a file where an agent writes down what the next one has to know. It lives in bench's state directory, not in your repo:
+
+```sh
+file=$(bench session handoff --path)
+mkdir -p "$(dirname "$file")"
+echo "Search works. Next: the empty state." > "$file"
+```
+
+bench never writes it, and creates no directory for it. Ask your agent to write it before you swap. If the file has any text, `swap` starts the new agent with this prompt:
+
+```text
+Read the handoff checkpoint at <path> and continue the session.
+```
+
+An agent of your own takes no prompt, so bench prints a warning with the path instead. `session open` doesn't use the handoff.
+
+The file stays until you clear it, so every later swap passes it on again. [`bench session handoff`](sessions.md#show-or-clear-a-handoff) shows and clears it. Dropping or finishing the session deletes it.
+
+## Report the conversation
 
 `agy` and `codex` choose the id themselves. Without a report, the next open starts a new conversation. To report it, let a hook of the agent run this when a conversation starts, and pass the hook's JSON on stdin:
 
@@ -114,5 +158,6 @@ The same report twice is fine. If another command is changing the session, `reco
 
 1. Write `src/agents/connectors/<name>.ts`. It exports an `AgentConnector`, as described in `src/agents/types.ts`.
 2. Add it to `CONNECTORS` in `src/agents/registry.ts`. `--agent`, the config check, and the hints then know its name.
-3. Extend the tests in `src/agents/registry.test.ts`. One of them checks that the agent's flags and fields stay in its connector.
-4. Add it to the table above.
+3. If it can start with a prompt and stay interactive, set `supports_prompt`. Then it gets [handoffs](#handoffs).
+4. Extend the tests in `src/agents/registry.test.ts`. One of them checks that the agent's flags and fields stay in its connector.
+5. Add it to the table above.

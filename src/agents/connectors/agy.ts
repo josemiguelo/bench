@@ -3,8 +3,13 @@ import { type AgentConnector, readText } from "../types.ts";
 export const agy: AgentConnector = {
   name: "agy",
   resume_mode: "hook",
-  buildArgv: ({ command = ["agy"], session, resume_id }) =>
-    session === null || resume_id === null ? [...command] : [...command, "--conversation", resume_id],
+  supports_prompt: true,
+  buildArgv: ({ command = ["agy"], session, resume_id, prompt }) => [
+    ...command,
+    ...(session === null || resume_id === null ? [] : ["--conversation", resume_id]),
+    // '--prompt' would answer once and quit.
+    ...(prompt ? ["--prompt-interactive", prompt] : []),
+  ],
   parseHookPayload(payload) {
     const id = readText(payload, "conversationId");
     const root = readText(payload, "rootConversationId");

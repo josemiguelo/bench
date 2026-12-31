@@ -11,7 +11,7 @@ import {
   hasCommand,
   rootHelp,
 } from "./cli/help.ts";
-import { type CliIo, type OutputContext, processIo, writeError, writeSuccess } from "./cli/output.ts";
+import { type CliIo, type OutputContext, processIo, writeError, writeSuccess, writeWarnings } from "./cli/output.ts";
 import { createStyle, shouldColor, type Style } from "./cli/style.ts";
 import type { Env } from "./core/env.ts";
 import { BenchError, EXIT_OK, toBenchError } from "./core/errors.ts";
@@ -30,12 +30,15 @@ export async function runCli(
   const context: OutputContext = { io, json, command: route.path, stderrStyle: styleFor(io.stderrIsTTY) };
 
   try {
-    const { data, human, error, warnings = [] } = await dispatch(argv, route, {
+    const { data, human, error, warnings = [], exitCode } = await dispatch(argv, route, {
       env,
       cwd,
+      json,
+      warn: (text) => writeWarnings(context, [text]),
       style: styleFor(io.stdoutIsTTY),
       readStdin: async () => (await io.readStdin?.()) ?? "",
     });
+    if (exitCode !== undefined) return exitCode;
     if (error === undefined) {
       writeSuccess(context, data, human, warnings);
       return EXIT_OK;
@@ -79,7 +82,7 @@ function findRoute(argv: readonly string[]): Route {
 async function dispatch(
   argv: readonly string[],
   route: Route,
-  surroundings: Pick<CommandInput, "env" | "cwd" | "style" | "readStdin">,
+  surroundings: Pick<CommandInput, "env" | "cwd" | "json" | "warn" | "style" | "readStdin">,
 ): Promise<CommandResult> {
   const { group, commandName, command, path } = route;
   if (route.unknown !== undefined) {

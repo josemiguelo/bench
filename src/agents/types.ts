@@ -17,12 +17,16 @@ export interface AgentContext {
   session_id: string | null;
   /** The conversation to go on with. Null for a new one. */
   resume_id: string | null;
+  /** What to ask first, in a new or an old conversation. Ignored by an agent that doesn't support it. */
+  prompt?: string | null;
 }
 
 export interface AgentConnector {
   /** As in `--agent`. */
   readonly name: string;
   readonly resume_mode: ResumeMode;
+  /** Whether it can start with a prompt, and still be interactive. */
+  readonly supports_prompt: boolean;
   /** Run directly, never through a shell. */
   buildArgv(context: AgentContext): string[];
   /** The conversation a hook of the agent reports. Null when it has none, or belongs to a subagent. */

@@ -231,7 +231,7 @@ The worktree has to exist and have a branch checked out. bench refuses:
 
 ### Which session
 
-`inspect`, `add-repo`, `repair`, `finish`, and `drop` take the first match:
+`inspect`, `add-repo`, `repair`, `handoff`, `finish`, `drop`, and [`bench agent swap`](agents.md#switch-to-another-agent) take the first match:
 
 1. The session you name, for `add-repo` with `--in`
 2. `BENCH_SESSION_ID`, if it is set. bench sets it for the session's [agent](agents.md#report-the-conversation). If it isn't `<home>/<topic>`, that is a `USAGE_ERROR`. If there is no such session, `SESSION_NOT_FOUND`
@@ -243,7 +243,7 @@ Otherwise it is `SESSION_NOT_FOUND`. bench never guesses from the current direct
 
 `bench session list` reads only the saved sessions. It needs no multiplexer and no config. `--home` lists those of one home. `REPOS` names the repos you added.
 
-`bench session inspect` shows one session. It compares the home's checkout with the commit the session started from, and says when it moved. It also shows its [agent](agents.md#conversations) with the last conversation, and the worktree of each repo you added: its branch now, and whether it is clean, dirty, or missing.
+`bench session inspect` shows one session. It compares the home's checkout with the commit the session started from, and says when it moved. It also shows its [handoff](agents.md#handoffs), its [agent](agents.md#conversations) with the last conversation, and the worktree of each repo you added: its branch now, and whether it is clean, dirty, or missing.
 
 Both take `--live`, to ask the multiplexer too:
 
@@ -284,6 +284,16 @@ The rest is yours to fix. bench reports it, keeps what it saved, and still exits
 - The checkout the home's sessions read is missing or on another branch.
 
 If the session has a space and bench can't ask its multiplexer, `repair` changes nothing. `--no-mux` leaves the space alone and repairs the rest. It needs no multiplexer and no config.
+
+### Show or clear a handoff
+
+```sh
+bench session handoff hq/search           # where it is, and whether it has anything
+bench session handoff hq/search --path    # only the path
+bench session handoff hq/search --clear   # delete it
+```
+
+A [handoff](agents.md#handoffs) is a file with notes from one agent for the next. `--clear` is fine when there is none. If there is something else in its place, such as a directory, bench stops with `STATE_ERROR` and leaves it alone.
 
 ### Close a session
 
@@ -337,7 +347,7 @@ bench session drop hq/search
 bench session drop hq/search --keep-worktrees   # only forget the session
 ```
 
-`drop` discards a session without merging anything. It removes the worktree of each repo in it, also the ones you [adopted](#adopt-a-worktree), then deletes the session, and closes its space last. `--plan` marks adopted worktrees. The branches stay.
+`drop` discards a session without merging anything. It removes the worktree of each repo in it, also the ones you [adopted](#adopt-a-worktree), then deletes the session with its [handoff](agents.md#handoffs), and closes its space last. `--plan` marks adopted worktrees. The branches stay.
 
 | Flag | Effect |
 | --- | --- |
@@ -362,6 +372,7 @@ In `$BENCH_STATE_DIR`, `$XDG_STATE_HOME/bench`, or `~/.local/state/bench`:
 | Path | Holds |
 | --- | --- |
 | `sessions/<home>/<topic>.<hash>.json` | The session. Only you can read it. The hash keeps apart names that differ only in case |
+| `handoffs/<home>/<topic>.<hash>.md` | The [handoff](agents.md#handoffs), if an agent wrote one. bench doesn't set its permissions |
 | `locks/` | Locks, one per session. Other sessions stay free |
 
 bench replaces a session file in one step, and never changes one it can't read: that is a `STATE_ERROR`. So is a file with a field bench doesn't know.

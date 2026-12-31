@@ -41,7 +41,7 @@ export function planAgent(layout: SpaceLayout, { session, home, existing, reques
   if (active !== null && !allowed(active)) {
     return blocked(
       new BenchError("CONFIG_ERROR", `The session '${session.id}' works with '${active}', but '${session.home}' doesn't allow that agent anymore. Allowed: ${list}.`, {
-        hint: "Add it to allowed_agents again, or open another topic.",
+        hint: `Add it to allowed_agents again, or change the agent with 'bench agent swap <agent> --in ${session.id}'.`,
       }),
     );
   }
@@ -52,20 +52,25 @@ export function planAgent(layout: SpaceLayout, { session, home, existing, reques
   if (requested !== undefined && requested !== name) {
     return blocked(
       new BenchError("SESSION_AGENT_CONFLICT", `The session '${session.id}' already works with '${name}', so it can't open with '${requested}'.`, {
-        hint: "Leave out '--agent', or open another topic.",
+        hint: `Leave out '--agent', or open another topic. To change the agent, run 'bench agent swap ${requested} --in ${session.id}'.`,
       }),
     );
   }
   try {
-    const agent = resolveAgent(name, config);
-    const last = existing && lastRun(existing.agent, name);
-    // A conversation of an agent that can't resume is only a note.
-    const conversation_id = agent.connector.resume_mode === "none" ? null : (last?.conversation_id ?? null);
-    return { plan: { name, mode: conversation_id === null ? "fresh" : "resume", conversation_id, agent }, blockers: [] };
+    return { plan: planConversation(resolveAgent(name, config), existing?.agent), blockers: [] };
   } catch (error) {
     if (error instanceof BenchError) return blocked(error);
     throw error;
   }
+}
+
+/** Goes on with the conversation the session saved for an agent, unless there is none or you want a new one. */
+export function planConversation(agent: ResolvedAgent, saved: SessionAgents | undefined, fresh = false): AgentPlan {
+  const { name, resume_mode } = agent.connector;
+  // A conversation of an agent that can't resume is only a note.
+  const last = fresh || resume_mode === "none" || saved === undefined ? undefined : lastRun(saved, name);
+  const conversation_id = last?.conversation_id ?? null;
+  return { name, mode: conversation_id === null ? "fresh" : "resume", conversation_id, agent };
 }
 
 /** Undefined for an agent without one. Agents can have names like `constructor`. */
@@ -80,20 +85,29 @@ export interface PreparedLaunch {
 
 /** The command that launches the agent, and the run to save once its tab exists. */
 export function prepareLaunch(plan: AgentPlan, layout: SpaceLayout, session: SessionId, stateDir: string): PreparedLaunch {
-  const session_id = plan.mode === "fresh" && plan.agent.connector.resume_mode === "preallocated" ? randomUUID() : null;
-  const run: AgentRun = {
-    run_id: randomUUID(),
-    conversation_id: plan.conversation_id ?? session_id,
-    started_at: new Date().toISOString(),
-    confirmed_at: null,
-  };
+  const { run, session_id } = createRun(plan);
   return { run, layout: launchLayout(plan, layout, session, { run_id: run.run_id, session_id, state_dir: stateDir }) };
 }
 
 /** The same for `--plan`, with `<new-uuid>` for the ids that opening the session makes up. */
 export function previewLaunch(plan: AgentPlan, layout: SpaceLayout, session: SessionId, stateDir: string): SpaceLayout {
-  const session_id = plan.mode === "fresh" && plan.agent.connector.resume_mode === "preallocated" ? "<new-uuid>" : null;
-  return launchLayout(plan, layout, session, { run_id: "<new-uuid>", session_id, state_dir: stateDir });
+  return launchLayout(plan, layout, session, { ...previewIds(plan), state_dir: stateDir });
+}
+
+/** A new run to save, and the id to pass on when bench chooses the one of the conversation. */
+export function createRun(plan: AgentPlan): { run: AgentRun; session_id: string | null } {
+  const session_id = choosesId(plan) ? randomUUID() : null;
+  const run = { run_id: randomUUID(), conversation_id: plan.conversation_id ?? session_id, started_at: new Date().toISOString(), confirmed_at: null };
+  return { run, session_id };
+}
+
+/** Stand-ins for the ids of createRun. */
+export function previewIds(plan: AgentPlan): { run_id: string; session_id: string | null } {
+  return { run_id: "<new-uuid>", session_id: choosesId(plan) ? "<new-uuid>" : null };
+}
+
+function choosesId({ mode, agent }: AgentPlan): boolean {
+  return mode === "fresh" && agent.connector.resume_mode === "preallocated";
 }
 
 function launchLayout(

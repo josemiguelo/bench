@@ -96,7 +96,7 @@ export function writeError(
   context.io.stderr(`${lines.join("\n")}\n`);
 }
 
-function writeWarnings({ io, stderrStyle }: OutputContext, warnings: readonly string[]): void {
+export function writeWarnings({ io, stderrStyle }: OutputContext, warnings: readonly string[]): void {
   for (const warning of warnings) io.stderr(`${stderrStyle.warnBold("warning:")} ${warning}\n`);
 }
 

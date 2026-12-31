@@ -23,6 +23,10 @@ export interface CommandInput<
   readonly cwd: string;
   /** Everything piped into bench. Empty when nothing is. */
   readonly readStdin: () => Promise<string>;
+  /** Whether the output is JSON. Only for a command that can't have any. */
+  readonly json: boolean;
+  /** Shows a warning at once. Only for a command that hands over the terminal; others return `warnings`. */
+  readonly warn: (text: string) => void;
   /** For `human` only, never for `data`. */
   readonly style: Style;
 }
@@ -36,6 +40,8 @@ export interface CommandResult {
   readonly error?: BenchError;
   /** Problems that didn't stop the command. */
   readonly warnings?: readonly string[];
+  /** Set when another program had the terminal. bench prints nothing more, and exits with its code. */
+  readonly exitCode?: number;
 }
 
 export interface Command<

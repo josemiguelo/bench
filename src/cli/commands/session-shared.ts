@@ -10,6 +10,7 @@ import type { CommandInput } from "../command.ts";
 import { type Field, formatArgv, formatBlock, formatOutcome, withOrigin } from "../format.ts";
 import type { DocumentedFlags } from "../help.ts";
 import type { Style } from "../style.ts";
+import { openGlobalConfig } from "./shared.ts";
 import type { ChangeTarget } from "./wt-shared.ts";
 
 /** The flag for every command that uses a multiplexer. */
@@ -165,4 +166,14 @@ export async function openSpaceSpec(style: Style, mux: MuxConnector, space: Spac
     ]),
     error,
   };
+}
+
+/** The multiplexer to look up the calling terminal in. Undefined when none is configured, since nobody asked for one. */
+export function configuredMux(input: Parameters<typeof chooseMux>[0] & Parameters<typeof openGlobalConfig>[0]): MuxConnector | undefined {
+  try {
+    return chooseMux(input, openGlobalConfig(input));
+  } catch (error) {
+    if (error instanceof BenchError && error.code === "MUX_NOT_CONFIGURED") return undefined;
+    throw error;
+  }
 }

@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import pkg from "../package.json" with { type: "json" };
 import { COMMANDS } from "./cli/commands/index.ts";
 import { COMMAND_GROUPS } from "./cli/help.ts";
@@ -8,7 +9,7 @@ import type { Env } from "./core/env.ts";
 import { lockPath, sessionLockPath, withRepoLock, withSessionLock } from "./core/lock.ts";
 import { BenchError, toBenchError } from "./core/errors.ts";
 import { runCli } from "./main.ts";
-import { sessionPath } from "./sessions/store.ts";
+import { handoffPath, sessionPath } from "./sessions/store.ts";
 import { FakeHerdr } from "./testing/fake-herdr.ts";
 import { createHome, gitInventory } from "./testing/home-fixture.ts";
 import { GIT_ENV, git, makeScratch, RepoFixture, snapshot, writeFiles } from "./testing/git-fixture.ts";
@@ -83,6 +84,13 @@ async function runIn(cwd: string, env: Env, ...argv: string[]) {
   return runWith("", cwd, env, ...argv);
 }
 
+/** Writes a session's handoff, as an agent would. Returns its path. */
+function writeHandoff(state: string, home: string, topic: string, text: string): string {
+  const path = handoffPath(state, { home, topic });
+  writeFiles(dirname(path), { [basename(path)]: text });
+  return path;
+}
+
 /** With something on stdin. */
 async function runWith(stdin: string, cwd: string, env: Env, ...argv: string[]) {
   let stdout = "";
@@ -113,8 +121,8 @@ describe("help and version", () => {
     expect(COMMAND_GROUPS.map((group) => [group.name, Object.keys(group.commands)])).toEqual([
       ["config", ["show", "validate"]],
       ["wt", ["list", "show", "add", "merge", "remove"]],
-      ["session", ["list", "inspect", "open", "add-repo", "repair", "close", "finish", "drop", "open-tab", "close-tab"]],
-      ["agent", ["record-run"]],
+      ["session", ["list", "inspect", "open", "add-repo", "repair", "handoff", "close", "finish", "drop", "open-tab", "close-tab"]],
+      ["agent", ["swap", "record-run"]],
     ]);
   });
 
@@ -180,7 +188,7 @@ describe("--json", () => {
     [["session", "close", "--bogus", "--json"], "session close", "UNKNOWN_FLAG", 2],
     [["wt", "--json"], "wt", "USAGE_ERROR", 2],
     [["--help=yes", "--json"], "bench", "UNEXPECTED_FLAG_VALUE", 2],
-    [["session", "handoff", "--json"], "session", "UNKNOWN_COMMAND", 2],
+    [["session", "nope", "--json"], "session", "UNKNOWN_COMMAND", 2],
   ])("reports %j on stdout and keeps the exit code", async (argv, command, code, expectedExit) => {
     const { exitCode, stdout, stderr } = await run(...argv);
     expect(exitCode).toBe(expectedExit);
@@ -219,9 +227,8 @@ describe("errors", () => {
     expect(stderr).toContain(message);
   });
 
-  test.each([
-    ...["handoff", "agent"].map((command) => ["session", command]),
-    ["agent", "swap"],
+  test.each<string[]>([
+    ["session", "agent"],
     ["agent", "permissions"],
   ])("doesn't know '%s %s', also not its help", async (...argv) => {
     const known = argv.join(" ");
@@ -2360,6 +2367,7 @@ tabs = [{ name = "agent", role = "agent" }]
       session: data.session,
       source: "BENCH_SESSION_ID",
       state_path: path("foo"),
+      handoff: expect.objectContaining({ exists: false }),
       reading: { path: repo.worktree("main"), branch: "main", head_oid: base_oid, base_oid, moved: false },
       member_states: [],
     });
@@ -2868,7 +2876,8 @@ describe("session drop", () => {
   };
 
   test("--plan shows everything and changes nothing, and a drop does it", async () => {
-    const { dir, app, lib, fake, call, text, path, paths } = await setUp("plan");
+    const { dir, app, lib, fake, state, call, text, path, paths } = await setUp("plan");
+    const handoff = writeHandoff(state, "hq", "foo", "next");
     const before = [snapshot(app.path), snapshot(lib.path), snapshot(join(dir, "state")), fake.changes.length];
     const planned = await call("drop", "hq/foo", "--delete-branches", "--plan");
     expect(planned).toMatchObject({ exitCode: 0, ok: true });
@@ -2909,7 +2918,7 @@ describe("session drop", () => {
     branch: foo (kept)
   space: hq/foo (herdr, closed)
 `);
-    expect([...paths, path].filter((file) => existsSync(file))).toEqual([]);
+    expect([...paths, path, handoff, dirname(handoff)].filter((file) => existsSync(file))).toEqual([]);
     expect(fake.spaces).toEqual([]);
     expect((await call("drop", "hq/foo")).error.code).toBe("SESSION_NOT_FOUND");
   });
@@ -3072,6 +3081,149 @@ describe("agents", () => {
   });
 });
 
+describe("handoff and swap", () => {
+  let count = 0;
+  /** A session `hq/foo`, with a script in place of agy and claude. It writes down how it runs, and reports with bench. */
+  const setUp = async () => {
+    const dir = join(scratch, `swap-${++count}`);
+    const home = createHome(join(dir, "hq"), '[home]\nallowed_agents = ["agy", "claude", "mine"]\n');
+    const [log, script, state] = [join(dir, "log"), join(dir, "agent"), join(dir, "state")];
+    writeFiles(dir, {
+      agent: `#!/bin/sh
+{ pwd -P; env | grep '^BENCH_' | grep -v 'CONFIG_DIR\\|HERDR' | sort; for arg; do echo "arg $arg"; done; } > '${log}'
+if [ -n "$REPORT" ]; then printf '%s' "$REPORT" | ${benchCommand().map((arg) => `'${arg}'`).join(" ")} agent record-run --json > '${log}.report'; fi
+if [ -n "$WAIT" ]; then trap 'exit 9' INT TERM; : > '${log}.ready'; while :; do sleep 0.05; done; fi
+exit \${CODE:-0}
+`,
+    });
+    chmodSync(script, 0o700);
+    const config = writeConfig(`swap-${count}-config`, {
+      "config.toml": `trusted_roots = ["${dir}"]\n[homes]\nhq = "${home.path}"\n[layouts.dev]\ntabs = [{ name = "sh" }]\n${["agy", "claude", "mine"].map((name) => `[agents.${name}]\ncommand = ["${script}", "${name}"]\n`).join("")}`,
+    });
+    const env = { ...ENV, BENCH_CONFIG_DIR: config, BENCH_STATE_DIR: state };
+    const text = (...argv: string[]) => runIn(tmpdir(), env, ...argv);
+    const call = async (...argv: string[]) => {
+      const { exitCode, stdout } = await text(...argv, "--json");
+      return { exitCode, ...JSON.parse(stdout) };
+    };
+    const swap = (more: Env, ...argv: string[]) => runIn(tmpdir(), { ...env, ...more }, "agent", "swap", ...argv, "--in", "hq/foo");
+    const saved = async () => (await call("session", "inspect", "hq/foo")).data.session.agent;
+    const running = () => readFileSync(log, "utf8").trimEnd().split("\n");
+    expect((await call("session", "open", "foo", "--home", "hq", "--layout", "dev", "--no-mux-space")).ok).toBe(true);
+    return { dir, home, env, log, script, state, text, call, swap, saved, running, path: handoffPath(state, { home: "hq", topic: "foo" }) };
+  };
+
+  test("session handoff shows, names, and clears the file", async () => {
+    const { env, state, call, text, path } = await setUp();
+    const session = { id: "hq/foo", home: "hq", topic: "foo" };
+    expect(await call("session", "handoff", "hq/foo")).toMatchObject({ exitCode: 0, data: { session, path, exists: false, nonempty: false, bytes: 0 } });
+    expect((await text("session", "handoff", "hq/foo")).stdout).toBe(`Handoff of session hq/foo\n  path:   ${path}\n  status: not written\n`);
+    expect((await text("session", "inspect", "hq/foo")).stdout).toContain("  handoff:    none\n");
+    expect(await runIn(tmpdir(), { ...env, BENCH_SESSION_ID: "hq/foo", FORCE_COLOR: "1" }, "session", "handoff", "--path")).toEqual({ exitCode: 0, stdout: `${path}\n`, stderr: "" });
+    expect(existsSync(dirname(path))).toBe(false);
+
+    writeHandoff(state, "hq", "foo", "");
+    expect((await text("session", "handoff", "hq/foo")).stdout).toContain("  status: empty\n");
+    writeHandoff(state, "hq", "foo", "next: tests");
+    expect((await text("session", "handoff", "hq/foo")).stdout).toContain("  status: present (11 bytes)\n");
+    expect((await text("session", "inspect", "hq/foo")).stdout).toContain(`  handoff:    ${path} (11 bytes)\n`);
+    expect((await call("session", "inspect", "hq/foo")).data.handoff).toEqual({ path, exists: true, nonempty: true, bytes: 11 });
+
+    for (const argv of [["--path", "--clear"], ["--path", "--json"]]) {
+      expect(await text("session", "handoff", "hq/foo", ...argv)).toMatchObject({ exitCode: 2 });
+    }
+    await withSessionLock(state, { home: "hq", topic: "foo" }, async () => {
+      expect((await call("session", "handoff", "hq/foo", "--clear")).error.code).toBe("LOCKED");
+    });
+    expect(existsSync(path)).toBe(true);
+    for (const cleared of [true, false]) expect(await call("session", "handoff", "hq/foo", "--clear")).toMatchObject({ exitCode: 0, data: { session, path, cleared } });
+    expect((await call("session", "handoff", "hq/nope")).error.code).toBe("SESSION_NOT_FOUND");
+    expect((await call("session", "handoff")).error.code).toBe("SESSION_NOT_FOUND");
+  });
+
+  test("a directory in place of the handoff is an error, but inspect still works", async () => {
+    const { call, path } = await setUp();
+    writeFiles(path, { x: "" });
+    for (const argv of [[], ["--clear"]]) expect(await call("session", "handoff", "hq/foo", ...argv)).toMatchObject({ exitCode: 1, error: { code: "STATE_ERROR" } });
+    expect(await call("session", "inspect", "hq/foo")).toMatchObject({ exitCode: 0, data: { handoff: null }, warnings: [expect.stringContaining(path)] });
+    expect(existsSync(join(path, "x"))).toBe(true);
+  });
+
+  test("swap --plan shows what would run, and changes nothing", async () => {
+    const { dir, home, script, state, call, text, swap, path } = await setUp();
+    writeHandoff(state, "hq", "foo", "next");
+    const before = snapshot(dir);
+    const prompt = `Read the handoff checkpoint at ${path} and continue the session.`;
+    const plan = (...argv: string[]) => call("agent", "swap", ...argv, "--in", "hq/foo", "--plan");
+    expect((await plan("agy")).data).toEqual({
+      plan: true,
+      session: { id: "hq/foo", home: "hq", topic: "foo" },
+      state_path: sessionPath(state, { home: "hq", topic: "foo" }),
+      cwd: home.worktree("main"),
+      active: null,
+      agent: "agy",
+      mode: "fresh",
+      conversation_id: null,
+      handoff: { path, exists: true, nonempty: true, bytes: 4 },
+      prompt,
+      env: { BENCH_SESSION_ID: "hq/foo", BENCH_HOME: "hq", BENCH_TOPIC: "foo", BENCH_AGENT: "agy", BENCH_RUN_ID: "<new-uuid>", BENCH_STATE_DIR: state },
+      argv: [script, "agy", "--prompt-interactive", prompt],
+      can_proceed: true,
+      blockers: [],
+    });
+    expect((await plan("agy", "--no-handoff")).data).toMatchObject({ prompt: null, argv: [script, "agy"] });
+    expect(await plan("codex")).toMatchObject({ exitCode: 0, data: { can_proceed: false, blockers: [{ code: "CONFIG_ERROR" }] } });
+    const human = (await text("agent", "swap", "mine", "--in", "hq/foo", "--plan")).stdout;
+    expect(human).toStartWith("Plan: switch session 'hq/foo' to 'mine'\n");
+    expect(human).toContain("(4 bytes, not passed on, the agent takes no prompt)\n");
+    expect(human).toContain(`["${script}", "mine"]\n`);
+    expect(await swap({}, "agy", "--json")).toMatchObject({ exitCode: 2, stdout: expect.stringContaining("interactive; pass '--plan'") });
+    expect((await swap({}, "a b")).exitCode).toBe(2);
+    expect(snapshot(dir)).toEqual(before);
+    expect(await swap({}, "codex")).toMatchObject({ exitCode: 1, stdout: "" });
+  });
+
+  test("swap runs the agent, which can report while it runs, and swapping back resumes it", async () => {
+    const { home, log, script, state, call, swap, saved, running, path } = await setUp();
+    writeHandoff(state, "hq", "foo", "next");
+    const prompt = `Read the handoff checkpoint at ${path} and continue the session.`;
+    const REPORT = '{"conversationId":"a1"}';
+    // Its own exit code, and nothing from bench around it.
+    expect(await swap({ REPORT, CODE: "42" }, "agy")).toEqual({ exitCode: 42, stdout: "", stderr: "" });
+    expect(JSON.parse(readFileSync(`${log}.report`, "utf8"))).toMatchObject({ ok: true, data: { conversation_id: "a1", already_confirmed: false } });
+    const first = (await saved()).runs.agy;
+    expect(running()).toEqual([
+      home.worktree("main"),
+      ...["BENCH_AGENT=agy", "BENCH_HOME=hq", `BENCH_RUN_ID=${first.run_id}`, "BENCH_SESSION_ID=hq/foo", `BENCH_STATE_DIR=${state}`, "BENCH_TOPIC=foo"],
+      ...["agy", "--prompt-interactive", prompt].map((arg) => `arg ${arg}`),
+    ]);
+    expect(first).toMatchObject({ conversation_id: "a1", confirmed_at: expect.any(String) });
+
+    expect((await swap({}, "claude", "--no-handoff")).exitCode).toBe(0);
+    expect(await saved()).toMatchObject({ active: "claude", runs: { agy: first } });
+    // Opening it with another agent says how to change it.
+    writeFiles(join(state, "..", "ai"), { "config.toml": readFileSync(join(scratch, `swap-${count}-config`, "config.toml"), "utf8").replace('{ name = "sh" }', '{ name = "sh", role = "agent" }') });
+    const conflict = await call("session", "open", "foo", "--home", "hq", "--layout", "dev", "--no-mux-space", "--agent", "agy", "--config-dir", join(state, "..", "ai"));
+    expect(conflict.error).toMatchObject({ code: "SESSION_AGENT_CONFLICT", hint: expect.stringContaining("bench agent swap agy --in hq/foo") });
+
+    expect((await call("agent", "swap", "agy", "--in", "hq/foo", "--plan")).data).toMatchObject({ active: "claude", mode: "resume", conversation_id: "a1" });
+    await swap({}, "agy");
+    expect(running().filter((line) => line.startsWith("arg "))).toEqual(["agy", "--conversation", "a1", "--prompt-interactive", prompt].map((arg) => `arg ${arg}`));
+    expect((await call("agent", "swap", "agy", "--fresh", "--in", "hq/foo", "--plan")).data).toMatchObject({ mode: "fresh", argv: [script, "agy", "--prompt-interactive", prompt] });
+    await swap({ REPORT: '{"conversationId":"a2"}' }, "agy", "--fresh");
+    expect((await saved()).runs.agy.conversation_id).toBe("a2");
+    expect(await swap({}, "mine")).toEqual({ exitCode: 0, stdout: "", stderr: expect.stringContaining(path) });
+  });
+
+  test.each(["SIGINT", "SIGTERM"] as const)("swap passes %s on, and ends with the agent", async (signal) => {
+    const { env, log } = await setUp();
+    const child = Bun.spawn([...benchCommand(), "agent", "swap", "agy", "--in", "hq/foo"], { cwd: tmpdir(), env: { ...env, WAIT: "1" }, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    while (!existsSync(`${log}.ready`)) await Bun.sleep(10);
+    child.kill(signal);
+    expect(await child.exited).toBe(9);
+  });
+});
+
 describe("session finish", () => {
   /** A session `hq/foo` with an open space. `app` needs `lib` first, and goes into `dev`. Each is one commit ahead. */
   const setUp = async (name: string) => {
@@ -3188,12 +3340,13 @@ describe("session finish", () => {
 
   test("from inside its own space and worktree, everything is done before that ends bench", async () => {
     const { app, lib, fake, state, env, path, has, paths } = await setUp("self");
+    const handoff = writeHandoff(state, "hq", "foo", "next");
     fake.fail({ "space.close": { killCaller: true } });
     const child = Bun.spawn([...benchCommand(), "session", "finish"], { cwd: paths[0], env: { ...env, HC_TERMINAL_ID: "t1" }, stdout: "ignore", stderr: "ignore" });
     await child.exited;
     expect(child.signalCode).toBe("SIGKILL");
     expect(readdirSync(join(state, "locks"))).toEqual([]);
-    expect([path, ...paths].filter((file) => existsSync(file))).toEqual([]);
+    expect([path, handoff, ...paths].filter((file) => existsSync(file))).toEqual([]);
     expect([has(app, "dev", "app.txt"), has(lib, "main", "lib.txt")]).toEqual([true, true]);
   });
 });
@@ -3202,7 +3355,7 @@ describe("smoke", () => {
   test.each([
     [["--version", "--json"], 0, { ok: true, data: { version: pkg.version } }],
     [["--bogus", "--json"], 2, { ok: false, error: { code: "UNKNOWN_FLAG" } }],
-    [["session", "handoff", "--json"], 2, { ok: false, error: { code: "UNKNOWN_COMMAND" } }],
+    [["session", "nope", "--json"], 2, { ok: false, error: { code: "UNKNOWN_COMMAND" } }],
     [["config", "show", "--config-dir", VALID, "--json"], 0, { ok: true, data: { homes: [{ id: "hq" }] } }],
     [["config", "validate", "--config-dir", VALID, "--json"], 0, { ok: true, data: { valid: true } }],
     [["config", "validate", "--config-dir", INVALID, "--json"], 1, { ok: false, error: { code: "CONFIG_ERROR" } }],

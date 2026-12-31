@@ -109,7 +109,7 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 | `session open --home` | `kind` (`home`), `action` (`created` or `reused`), `session` (a session), `state_path`, `space` (an opened space) or null, `agent` (`name`, `mode`: `fresh` or `resume`, `run_id`, `conversation_id` or null) or null when bench launched none |
 | `session open --home --plan` | `kind` (`home`), `plan` (always `true`), `action` (`create` or `reuse`), `session` (`id`, `home`, `topic`, `home_repo`), `state_path`, `space` (a planned space) or null, `agent` (`name`, `mode`, `conversation_id` to resume or null, `argv`) or null, `can_proceed`, `blockers[]` |
 | `session list` | `sessions[]` (a session with `state_path`), `unreadable[]` (`path`, `error`). With `--live` also `mux`, `untracked_spaces[]` (`id`, `name`, `cwd`, `machine`) or null when unknown, and the space status in each session |
-| `session inspect` | `session`, `source` (`argument`, `BENCH_SESSION_ID`, or `terminal`), `state_path`, `reading`, `member_states[]`. With `--live` also `mux` and the space status |
+| `session inspect` | `session`, `source` (`argument`, `BENCH_SESSION_ID`, or `terminal`), `state_path`, `handoff` (as below, or null with a warning when bench can't read it), `reading`, `member_states[]`. With `--live` also `mux` and the space status |
 | `session add-repo` | `session` as it is saved now, `state_path`, `repo`, `member` (a member), `worktree`, `hooks[]` (results) |
 | `session add-repo --plan` | `plan` (always `true`), `session` (`id`, `home`, `topic`), `repo`, `member` (`id`, `self`), `adopt`, `worktree` as in `wt add --plan`, and the [plan fields](#plans) |
 | `session repair` | `changed`, `applied[]` (fixes), `manual_issues[]`, `session` as it is saved now, `state_path` |
@@ -126,6 +126,9 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 | `session close --in --plan` | The same as `session close --plan`, and `session` |
 | `session close-tab` | `mux`, `closed`, then `id`, `name`, and `space` (`id`, `name`), or `reason`: `not_open` |
 | `session close-tab --plan` | `plan` (always `true`), `mux`, `action` (`close`, `not_open`, or `unknown`), `tab` (`id`, `name`) or null, `space` (`id`, `name`) or null, `can_proceed`, `blockers[]` |
+| `session handoff` | `session` (`id`, `home`, `topic`), `path`, `exists`, `nonempty` (false with only whitespace), `bytes` |
+| `session handoff --clear` | `session`, `path`, `cleared` (false when there was none) |
+| `agent swap --plan` | `plan` (always `true`), `session` (`id`, `home`, `topic`), `state_path`, `cwd`, `active` (the agent now) or null, `agent`, `mode` (`fresh` or `resume`) or null, `conversation_id` to resume or null, `handoff` (`path`, `exists`, `nonempty`, `bytes`) or null when bench can't read it, `prompt` or null, `env`, `argv`, `can_proceed`, `blockers[]`. `mode`, `env`, and `argv` are null when bench doesn't know the agent |
 | `agent record-run` | `session` (`id`, `home`, `topic`), `agent`, `run_id`, `conversation_id`, `started_at`, `confirmed_at`, `already_confirmed`, `state_path` |
 
 `mux` is the name of the multiplexer. It is in the `space` of `session open` and the `tab` of `session open-tab`, or next to `action` or `closed`.
@@ -240,8 +243,9 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `SESSION_NOT_FOUND` | 1 | There is no such session, or you named none and bench can't tell which one you mean |
 | `AMBIGUOUS_SESSION` | 1 | The terminal's space belongs to more than one session |
 | `MANAGED_SESSION` | 1 | The space, or the space this is the last tab of, belongs to a session. Only `session close --in` closes it. Or bench launched the session's agent in the tab |
-| `STATE_ERROR` | 1 | bench can't read or save a session file, or the session was created in another checkout. Or `agent record-run` got a run or conversation that isn't the session's |
+| `STATE_ERROR` | 1 | bench can't read or save a session file or handoff, or the session was created in another checkout. Or `agent record-run` got a run or conversation that isn't the session's |
 | `UNKNOWN_AGENT` | 1 | The agent is neither built in nor in `[agents]` |
+| `AGENT_ERROR` | 1 | `agent swap` can't start the agent, such as when it isn't installed |
 | `SESSION_AGENT_CONFLICT` | 1 | The session already works with another agent than `--agent` |
 | `INTERNAL_ERROR` | 1 | bench hit a bug |
 

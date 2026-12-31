@@ -61,6 +61,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       open: "Open a worktree, a directory, or a session of a home",
       "add-repo": "Add a repo's worktree to a session",
       repair: "Reconcile a session's saved state with git and the multiplexer",
+      handoff: "Show or clear a session's private handoff checkpoint",
       close: "Close a space, and keep its worktree or session",
       finish: "Merge a session's branches, clean up its worktrees, and close it",
       drop: "Discard a session and remove its worktrees",
@@ -72,6 +73,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     name: "agent",
     summary: "Connect coding agents to your sessions",
     commands: {
+      swap: "Switch to a different agent in the current terminal",
       "record-run": "Record a provider's conversation ID for the active session run",
     },
   },

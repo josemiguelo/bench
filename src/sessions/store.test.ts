@@ -3,7 +3,7 @@ import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, s
 import { basename, dirname, join } from "node:path";
 import { lockPath, sessionLockPath, withRepoLock, withSessionLock } from "../core/lock.ts";
 import { makeScratch, writeFiles } from "../testing/git-fixture.ts";
-import { deleteSession, listSessions, parseSessionId, readSession, requireSessions, sessionId, sessionPath, writeSession } from "./store.ts";
+import { clearHandoff, deleteSession, handoffPath, listSessions, parseSessionId, readHandoffInfo, readSession, requireSessions, sessionId, sessionPath, writeSession } from "./store.ts";
 import { type SessionRecord, toPublicSession } from "./types.ts";
 
 const scratch = makeScratch("bench-store-");
@@ -103,6 +103,41 @@ describe("files", () => {
     } finally {
       chmodSync(dir, 0o700);
     }
+  });
+
+  test("have a handoff next to them, which goes with them", () => {
+    const state = newState();
+    const [one, two] = [sessionId("hq", "one"), sessionId("hq", "two")];
+    const path = handoffPath(state, one);
+    expect(path).toBe(sessionPath(state, one).replace("/sessions/", "/handoffs/").replace(/json$/, "md"));
+    expect(readHandoffInfo(state, one)).toEqual({ path, exists: false, nonempty: false, bytes: 0 });
+    expect(clearHandoff(state, one)).toBe(false);
+    expect(existsSync(state)).toBe(false);
+
+    const write = (text: string) => writeFiles(dirname(path), { [basename(path)]: text });
+    write(" \n");
+    expect(readHandoffInfo(state, one)).toEqual({ path, exists: true, nonempty: false, bytes: 2 });
+    write("é\n");
+    writeFiles(dirname(path), { [basename(handoffPath(state, two))]: "other" });
+    expect(readHandoffInfo(state, one)).toEqual({ path, exists: true, nonempty: true, bytes: 3 });
+    writeSession(state, record("hq", "one"));
+    deleteSession(state, one);
+    expect([existsSync(path), readHandoffInfo(state, two).exists]).toEqual([false, true]);
+    expect(clearHandoff(state, two)).toBe(true);
+    expect(existsSync(dirname(path))).toBe(false);
+  });
+
+  test("never lose what isn't a handoff, and stay when it is in the way", () => {
+    const state = newState();
+    const session = sessionId("hq", "one");
+    writeSession(state, record("hq", "one"));
+    const path = handoffPath(state, session);
+    writeFiles(path, { "keep.txt": "mine" });
+    for (const work of [readHandoffInfo, clearHandoff, deleteSession]) {
+      expect(() => work(state, session)).toThrow(expect.objectContaining({ code: "STATE_ERROR", message: expect.stringContaining(path) }));
+    }
+    expect(existsSync(join(path, "keep.txt"))).toBe(true);
+    expect(readSession(state, session)).toBeDefined();
   });
 
   test("are listed by id, across homes", () => {

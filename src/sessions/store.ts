@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { BenchError } from "../core/errors.ts";
 import { describeReadError, readOptionalFile } from "../core/files.ts";
@@ -31,7 +31,16 @@ export function sessionId(home: string, topic: string): SessionId {
 
 /** The names are for people. The hash keeps names apart that differ only in case. */
 export function sessionPath(stateDir: string, session: SessionKey): string {
-  return join(stateDir, "sessions", session.home, `${session.topic}.${hashSession(session).slice(0, 8)}.json`);
+  return join(stateDir, "sessions", session.home, `${fileName(session)}.json`);
+}
+
+/** Where agents leave notes for the next one. bench only reads and deletes it. */
+export function handoffPath(stateDir: string, session: SessionKey): string {
+  return join(stateDir, "handoffs", session.home, `${fileName(session)}.md`);
+}
+
+function fileName(session: SessionKey): string {
+  return `${session.topic}.${hashSession(session).slice(0, 8)}`;
 }
 
 /** Undefined when there is no such session. Throws STATE_ERROR when its file can't be used. */
@@ -134,8 +143,62 @@ export function writeSession(stateDir: string, record: SessionRecord): void {
   }
 }
 
-/** Deletes the session's file, and the directory of its home when that was the last one. */
+export interface HandoffInfo {
+  path: string;
+  exists: boolean;
+  /** False when it has only whitespace. */
+  nonempty: boolean;
+  bytes: number;
+}
+
+/** Throws STATE_ERROR when something else is in its place, or bench can't read it. */
+export function readHandoffInfo(stateDir: string, session: SessionKey): HandoffInfo {
+  const path = handoffPath(stateDir, session);
+  try {
+    if (!lstatSync(path).isFile()) {
+      throw new BenchError("STATE_ERROR", `The handoff ${path} isn't a regular file.`, { hint: "Look at what is there, then move it away." });
+    }
+    const content = readFileSync(path);
+    return { path, exists: true, nonempty: content.toString("utf8").trim() !== "", bytes: content.length };
+  } catch (error) {
+    if (error instanceof BenchError) throw error;
+    if (isMissing(error)) return { path, exists: false, nonempty: false, bytes: 0 };
+    throw new BenchError("STATE_ERROR", `The handoff ${path} ${describeReadError(error)}.`, { cause: error });
+  }
+}
+
+/** Deletes the handoff, and the directory of its home when that was the last one. Returns whether there was one. */
+export function clearHandoff(stateDir: string, session: SessionKey): boolean {
+  const path = handoffPath(stateDir, session);
+  let removed = true;
+  try {
+    // Never a directory: bench doesn't know what is in it.
+    unlinkSync(path);
+  } catch (error) {
+    if (!isMissing(error)) {
+      throw new BenchError("STATE_ERROR", `bench can't delete the handoff ${path}: ${(error as Error).message}`, {
+        hint: "Look at what is there, then move it away and try again.",
+        cause: error,
+      });
+    }
+    removed = false;
+  }
+  try {
+    rmdirSync(dirname(path));
+  } catch {
+    // It has others, or is gone.
+  }
+  return removed;
+}
+
+function isMissing(error: unknown): boolean {
+  return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
+}
+
+/** Deletes the session's file and handoff, and the directory of its home when that was the last one. */
 export function deleteSession(stateDir: string, session: SessionId): void {
+  // First, so a handoff that stays never ends up in a later session with the same name.
+  clearHandoff(stateDir, session);
   const path = sessionPath(stateDir, session);
   try {
     rmSync(path, { force: true });

@@ -8,7 +8,7 @@ const agent = (name: string, command?: string[]): NamedAgent => ({ name, command
 const session = { id: "hq/foo", home: "hq", topic: "foo" };
 const parse = (name: string, payload: unknown) => resolveAgent(name, { agents: [] }).connector.parseHookPayload!(payload);
 /** The command without its variables. */
-const managed = (name: string, ids: { session_id?: string; resume_id?: string }, agents: NamedAgent[] = []) =>
+const managed = (name: string, ids: { session_id?: string; resume_id?: string; prompt?: string }, agents: NamedAgent[] = []) =>
   managedArgv(resolveAgent(name, { agents }), session, { run_id: "r1", session_id: null, resume_id: null, ...ids }).slice(6);
 
 describe("resolveAgent", () => {
@@ -54,6 +54,21 @@ describe("commands", () => {
   });
 });
 
+test("a prompt comes last, in a new and in an old conversation", () => {
+  const prompt = "read this, then go on";
+  const [fresh, old] = [{ session_id: "s1", prompt }, { resume_id: "c1", prompt }];
+  expect(managed("claude", fresh)).toEqual(["claude", "--session-id", "s1", "--name", "hq/foo", prompt]);
+  expect(managed("claude", old)).toEqual(["claude", "--resume", "c1", prompt]);
+  expect(managed("agy", fresh)).toEqual(["agy", "--prompt-interactive", prompt]);
+  expect(managed("agy", old)).toEqual(["agy", "--conversation", "c1", "--prompt-interactive", prompt]);
+  expect(managed("codex", fresh)).toEqual(["codex", "--no-daemon", prompt]);
+  expect(managed("codex", old)).toEqual(["codex", "--no-daemon", "resume", "c1", prompt]);
+  const mine = [agent("mine", ["mine"])];
+  expect(managed("mine", fresh, mine)).toEqual(["mine"]);
+  const config = { agents: mine };
+  expect(knownAgentNames(config).map((name) => resolveAgent(name, config).connector.supports_prompt)).toEqual([true, true, true, false]);
+});
+
 describe("hook payloads", () => {
   test.each([["claude", "session_id"], ["codex", "session_id"], ["agy", "conversationId"]])("of %s name it in %s", (name, field) => {
     expect(parse(name, { [field]: "c1", other: 1 })).toBe("c1");
@@ -75,7 +90,7 @@ describe("isolation", () => {
 
   test("only the connectors know the flags and fields of an agent", () => {
     // bench has a flag '--conversation-id' of its own.
-    expect(outside(/--session-id|--conversation(?!-id)|--no-daemon|conversationId/)).toEqual([]);
+    expect(outside(/--session-id|--conversation(?!-id)|--no-daemon|--prompt-interactive|conversationId/)).toEqual([]);
   });
 
   test("only the registry imports the connectors, and agents know nothing about sessions or multiplexers", () => {

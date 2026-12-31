@@ -1,5 +1,5 @@
 import { attempt, BenchError } from "../../core/errors.ts";
-import { resolveStateDir } from "../../core/lock.ts";
+import { resolveStateDir, withSessionLock } from "../../core/lock.ts";
 import { isSafeId, SAFE_ID_RULE } from "../../core/names.ts";
 import { createGit } from "../../git/exec.ts";
 import type { HookPlan } from "../../repos/hooks.ts";
@@ -22,7 +22,7 @@ import {
   spaceStatus,
 } from "../../sessions/lifecycle.ts";
 import { readSessionId, requireSession, resolveSession, type ResolvedSession } from "../../sessions/resolve.ts";
-import { listSessions, requireSessions, sessionPath } from "../../sessions/store.ts";
+import { clearHandoff, type HandoffInfo, handoffPath, listSessions, readHandoffInfo, requireSessions, sessionPath } from "../../sessions/store.ts";
 import { applyDrop, type DropContext, type DropPlan, type DropRequest, type DropResult, type MemberDrop, planDrop } from "../../sessions/drop.ts";
 import { applyFinish, type FinishedMember, type FinishPlan, type FinishRequest, type FinishResult, type MemberFinish, planFinish } from "../../sessions/finish.ts";
 import type { ClosedSpace, SpaceClose } from "../../sessions/teardown.ts";
@@ -32,10 +32,10 @@ import type { AgentPlan } from "../../sessions/agents.ts";
 import { type AgentRun, type PublicSession, type SessionMember, type SessionRecord, toPublicSession } from "../../sessions/types.ts";
 import type { FlagValues } from "../args.ts";
 import { type CommandInput, type CommandResult, defineCommand } from "../command.ts";
-import { type Field, formatArgv, formatBlock, formatFields, formatNotes, formatOutcome, formatTable } from "../format.ts";
+import { type Field, formatArgv, formatBlock, formatFields, formatNotes, formatOutcome, formatTable, plural } from "../format.ts";
 import type { DocumentedFlags } from "../help.ts";
 import type { Style } from "../style.ts";
-import { chooseMux, describeLayout, describeSpacePlan, type LAYOUT_FLAGS, MUX_FLAGS, spacePlanFields } from "./session-shared.ts";
+import { chooseMux, configuredMux, describeLayout, describeSpacePlan, type LAYOUT_FLAGS, MUX_FLAGS, spacePlanFields } from "./session-shared.ts";
 import { CONFIG_FLAGS, homeWarnings, openGlobalConfig, openWorkspace, type REPO_FLAGS } from "./shared.ts";
 import { formatStatus, summarize, withoutRepeats } from "./wt.ts";
 import { commitField, describeMerge, describeMergePlan, mergeFields } from "./wt-merge.ts";
@@ -323,23 +323,15 @@ export const sessionInspect = defineCommand({
     const live = mux && (await readLiveSpaces(mux));
     const status = live && spaceStatus(record, live);
     const state_path = sessionPath(stateDir, record);
+    const handoff = await attempt(() => readHandoffInfo(stateDir, record));
+    const unreadable = handoff instanceof BenchError ? [handoff.message] : [];
     return {
-      data: { session: toPublicSession(record), source, state_path, reading, member_states, ...(live && { mux: live.mux, ...status }) },
-      human: formatSession(style, resolved, reading, member_states, state_path, status),
-      warnings: live !== undefined && "error" in live ? [unknownSpaces(live.error)] : [],
+      data: { session: toPublicSession(record), source, state_path, handoff: handoff instanceof BenchError ? null : handoff, reading, member_states, ...(live && { mux: live.mux, ...status }) },
+      human: formatSession(style, resolved, reading, member_states, state_path, handoff, status),
+      warnings: [...unreadable, ...(live !== undefined && "error" in live ? [unknownSpaces(live.error)] : [])],
     };
   },
 });
-
-/** The multiplexer to look up the calling terminal in. Undefined when none is configured, since nobody asked for one. */
-function configuredMux(input: Parameters<typeof chooseMux>[0] & Parameters<typeof openGlobalConfig>[0]): MuxConnector | undefined {
-  try {
-    return chooseMux(input, openGlobalConfig(input));
-  } catch (error) {
-    if (error instanceof BenchError && error.code === "MUX_NOT_CONFIGURED") return undefined;
-    throw error;
-  }
-}
 
 function formatSession(
   style: Style,
@@ -347,6 +339,7 @@ function formatSession(
   { branch, head_oid, moved, reason }: ReadingState,
   members: readonly MemberState[],
   state_path: string,
+  handoff: HandoffInfo | BenchError,
   status: SpaceStatus | undefined,
 ): string {
   const { home_repo } = record;
@@ -365,11 +358,50 @@ function formatSession(
     ["space", formatSpace(style, record.space, status)],
     ["agent", record.agent.active === null ? style.dim("none") : style.accent(record.agent.active)],
     ["runs", Object.entries(record.agent.runs).map(([name, run]) => formatRun(style, name, run))],
+    ["handoff", handoff instanceof BenchError ? style.warn("unknown") : handoff.nonempty ? `${handoff.path} (${plural(handoff.bytes, "byte")})` : style.dim(handoff.exists ? "empty" : "none")],
     ["state file", state_path],
     ["created", record.created_at],
     ["updated", record.updated_at],
   ]);
 }
+
+export const sessionHandoff = defineCommand({
+  flags: {
+    path: { type: "boolean", summary: "Print only the path of the file" },
+    clear: { type: "boolean", summary: "Delete the file" },
+    ...MUX_FLAGS,
+    ...CONFIG_FLAGS,
+  },
+  args: [{ name: "home/topic", required: false }],
+  async run(input): Promise<CommandResult> {
+    const { flags, args, env, cwd, json, style } = input;
+    if (flags.path && flags.clear) throw exclusive("--path", "'--clear'");
+    if (flags.path && json) throw exclusive("--path", "'--json'");
+    const stateDir = resolveStateDir(env, cwd);
+    const { record } = await resolveSession({ stateDir, env, explicit: args["home/topic"], connect: () => configuredMux(input) });
+    const { id, home, topic } = record;
+    const session = { id, home, topic };
+    const path = handoffPath(stateDir, record);
+    if (flags.path) return { data: { session, path }, human: path };
+    if (flags.clear) {
+      const cleared = await withSessionLock(stateDir, record, async () => {
+        requireSession(stateDir, record);
+        return clearHandoff(stateDir, record);
+      });
+      const label = `session '${style.accent(id)}'`;
+      return { data: { session, path, cleared }, human: formatOutcome(style, true, cleared ? `Deleted the handoff of ${label}` : `There was no handoff of ${label}`) };
+    }
+    const handoff = readHandoffInfo(stateDir, record);
+    const status = handoff.nonempty ? `${style.ok("present")} ${formatNotes(style, [plural(handoff.bytes, "byte")])}` : style.dim(handoff.exists ? "empty" : "not written");
+    return {
+      data: { session, ...handoff },
+      human: formatBlock(style, `Handoff of session ${style.header(id)}`, [
+        ["path", path],
+        ["status", status],
+      ]),
+    };
+  },
+});
 
 function formatRun(style: Style, name: string, { conversation_id, confirmed_at, started_at }: AgentRun): string {
   const receipt = confirmed_at === null ? style.warn("not confirmed by the agent yet") : style.ok("confirmed");

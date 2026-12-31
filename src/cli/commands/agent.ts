@@ -1,13 +1,95 @@
 import { BUILTIN_AGENTS, resolveAgent } from "../../agents/registry.ts";
 import { BenchError } from "../../core/errors.ts";
 import { resolveStateDir } from "../../core/lock.ts";
-import { readSessionId } from "../../sessions/resolve.ts";
+import { isSafeId, SAFE_ID_RULE } from "../../core/names.ts";
+import { readSessionId, resolveSession } from "../../sessions/resolve.ts";
 import { recordRun } from "../../sessions/runs.ts";
 import { sessionPath } from "../../sessions/store.ts";
+import { planSwap, runSwap, type SwapPlan, type SwapRequest } from "../../sessions/swap.ts";
 import type { FlagValues } from "../args.ts";
 import { type CommandInput, type CommandResult, defineCommand } from "../command.ts";
-import { formatBlock, formatOutcome } from "../format.ts";
-import { CONFIG_FLAGS, openGlobalConfig } from "./shared.ts";
+import { type Field, formatArgv, formatBlock, formatNotes, formatOutcome, plural } from "../format.ts";
+import type { Style } from "../style.ts";
+import { configuredMux, MUX_FLAGS } from "./session-shared.ts";
+import { CONFIG_FLAGS, homeWarnings, openGlobalConfig, openWorkspace } from "./shared.ts";
+import { withoutRepeats } from "./wt.ts";
+import { describeBlockers, planFields } from "./wt-shared.ts";
+
+export const agentSwap = defineCommand({
+  flags: {
+    in: { type: "value", valueName: "home/topic", summary: "Session to switch (default: BENCH_SESSION_ID, then the one of this terminal)" },
+    fresh: { type: "boolean", summary: "Start a new conversation, even if the session has one for this agent" },
+    "no-handoff": { type: "boolean", summary: "Don't tell the agent to read the session's handoff" },
+    plan: { type: "boolean", summary: "Show what would run, and change nothing" },
+    ...MUX_FLAGS,
+    ...CONFIG_FLAGS,
+  },
+  args: [{ name: "agent", required: true }],
+  async run(input): Promise<CommandResult> {
+    const { flags, args, env, cwd, json, style, warn } = input;
+    if (json && !flags.plan) throw new BenchError("USAGE_ERROR", "'bench agent swap' is interactive; pass '--plan' to inspect it as JSON.");
+    if (!isSafeId(args.agent)) throw new BenchError("USAGE_ERROR", `'${args.agent}' ${SAFE_ID_RULE}.`);
+    const stateDir = resolveStateDir(env, cwd);
+    const { record } = await resolveSession({ stateDir, env, explicit: flags.in, connect: () => configuredMux(input) });
+    const workspace = await openWorkspace(input);
+    const context = { workspace, homes: workspace.homes, stateDir };
+    const request: SwapRequest = { agent: args.agent, fresh: flags.fresh, no_handoff: flags["no-handoff"] };
+    // Problems of this home are errors, so only the other homes are left to warn about.
+    const others = homeWarnings(workspace.homes.filter(({ id }) => id !== record.home));
+    if (flags.plan) {
+      const plan = await planSwap(context, record, request);
+      return { ...describeSwap(style, stateDir, request, plan), warnings: withoutRepeats([...others, ...plan.warnings]) };
+    }
+    for (const warning of others) warn(warning);
+    return { data: null, human: "", exitCode: await runSwap(context, record, request, { env, warn }) };
+  },
+});
+
+function describeSwap(style: Style, stateDir: string, request: SwapRequest, plan: SwapPlan): CommandResult {
+  const { record, cwd, agent, handoff, prompt, command, blockers } = plan;
+  const { id, home, topic } = record;
+  const { active } = record.agent;
+  const { mode = null, conversation_id = null } = agent ?? {};
+  const state_path = sessionPath(stateDir, record);
+  return {
+    data: {
+      plan: true,
+      session: { id, home, topic },
+      state_path,
+      cwd,
+      active,
+      agent: request.agent,
+      mode,
+      conversation_id,
+      handoff,
+      prompt,
+      env: command?.env ?? null,
+      argv: command?.argv ?? null,
+      ...describeBlockers(blockers),
+    },
+    human: formatBlock(style, `${style.section("Plan:")} switch session '${style.accent(id)}' to '${style.accent(request.agent)}'`, [
+      ["now", active === null ? style.dim("no agent") : style.accent(active)],
+      ["conversation", mode === null ? style.warn("unknown") : mode === "fresh" ? "new" : `resumes ${conversation_id}`],
+      ["handoff", formatHandoff(style, request, plan)],
+      ["cwd", cwd],
+      ["state file", state_path],
+      ...(command === null
+        ? []
+        : ([
+            ["env", Object.entries(command.env).map(([name, value]) => `${name}=${value}`)],
+            ["command", formatArgv(style, command.argv)],
+          ] satisfies Field[])),
+      ...planFields(style, [], blockers),
+    ]),
+  };
+}
+
+function formatHandoff(style: Style, { no_handoff }: SwapRequest, { handoff, uses_handoff, prompt }: SwapPlan): string {
+  if (handoff === null) return style.warn("unknown");
+  if (!handoff.nonempty) return style.dim(handoff.exists ? "empty" : "none");
+  const use = no_handoff ? "skipped, --no-handoff" : uses_handoff && prompt === null ? style.warn("not passed on, the agent takes no prompt") : "the agent reads it first";
+  return `${handoff.path} ${formatNotes(style, [plural(handoff.bytes, "byte"), use])}`;
+}
 
 /** For the hooks of an agent. bench sets the variables when it launches one in a home session. */
 export const agentRecordRun = defineCommand({
