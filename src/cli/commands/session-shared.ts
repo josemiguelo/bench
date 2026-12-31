@@ -1,7 +1,7 @@
-import { BenchError } from "../../core/errors.ts";
-import { resolveLayout, type SpaceLayout, type SpaceTab } from "../../mux/layout.ts";
+import { attempt, BenchError } from "../../core/errors.ts";
+import { layoutBlocker, resolveLayout, type SpaceLayout, type SpaceTab } from "../../mux/layout.ts";
 import { createMux } from "../../mux/registry.ts";
-import type { MuxConnector } from "../../mux/types.ts";
+import type { MuxConnector, MuxSpace } from "../../mux/types.ts";
 import { openSpace, planSpace } from "../../mux/spaces.ts";
 import type { FlagValues } from "../args.ts";
 import type { CommandInput } from "../command.ts";
@@ -52,19 +52,12 @@ export function spaceName(repo: { name: string }, { handle }: { handle: string }
   return `${repo.name} ${handle}`;
 }
 
-/** Runs something that can fail, and returns the BenchError instead of throwing it. */
-export async function attempt<T>(work: () => T | Promise<T>): Promise<T | BenchError> {
-  try {
-    return await work();
-  } catch (error) {
-    if (error instanceof BenchError) return error;
-    throw error;
-  }
-}
+/** A space to plan. Null is what a blocker says bench can't tell. */
+export type PlannedSpec = Pick<SpaceSpec, "name" | "select"> & { cwd: string | null; layout: SpaceLayout | null };
 
 export interface SpacePlan {
   mux: string;
-  space: SpaceSpec;
+  space: PlannedSpec;
   data: object;
   action: "create" | "reuse" | "unknown";
   /** It can't open as planned, or bench can't ask the multiplexer. */
@@ -73,7 +66,11 @@ export interface SpacePlan {
 
 /** Looks up what opening the space would do. Works when the multiplexer isn't running, and then says why it can't tell. */
 export async function planSpaceSpec(mux: MuxConnector, space: SpaceSpec): Promise<SpacePlan> {
-  const found = await attempt(() => planSpace(mux, space));
+  return describeSpacePlan(mux, space, await attempt(() => planSpace(mux, space)));
+}
+
+/** `found` is the space that is already open, or why bench can't use or find it. */
+export function describeSpacePlan(mux: MuxConnector, space: PlannedSpec, found: MuxSpace | BenchError | undefined): SpacePlan {
   const error = found instanceof BenchError ? found : undefined;
   const existing = found instanceof BenchError ? undefined : found;
   const action = error !== undefined ? "unknown" : existing === undefined ? "create" : "reuse";
@@ -85,14 +82,14 @@ export async function planSpaceSpec(mux: MuxConnector, space: SpaceSpec): Promis
     name,
     cwd,
     select,
-    layout: describeLayout(layout),
-    tabs: layout.tabs,
+    layout: layout && describeLayout(layout),
+    tabs: layout?.tabs ?? [],
     ...(error !== undefined && { error: { code: error.code, message: error.message, ...(error.hint !== undefined && { hint: error.hint }) } }),
   };
   return { mux: mux.name, space, data, action, error };
 }
 
-function describeLayout({ name, source, agent }: SpaceLayout) {
+export function describeLayout({ name, source, agent }: SpaceLayout) {
   return { name, source, agent };
 }
 
@@ -106,24 +103,26 @@ export function spacePlanFields(style: Style, { mux, space, action, error }: Spa
   return [
     ["mux", mux],
     ["space", `${style.accent(name)} ${notes[action]}`],
-    ["space cwd", cwd],
+    ["space cwd", cwd ?? style.warn("unknown")],
     ["show it", select ? "yes" : style.dim("no, the focus stays where it is")],
-    ["layout", withOrigin(style, layout.name ?? (layout.source === null ? style.dim("none, one plain shell") : "the repo's own"), layout.source ?? undefined)],
-    ["tabs", layout.tabs.map((tab) => formatSpaceTab(style, tab, layout.agent))],
+    ...(layout === null
+      ? ([["layout", style.warn("unknown")]] satisfies Field[])
+      : ([
+          ["layout", withOrigin(style, layout.name ?? (layout.source === null ? style.dim("none, one plain shell") : "the repo's own"), layout.source ?? undefined)],
+          ["tabs", layout.tabs.map((tab) => formatSpaceTab(style, tab, layout.agent))],
+        ] satisfies Field[])),
   ];
+}
+
+/** A multiplexer could read a name that starts with a dash as a flag. */
+export function checkName(name: string): string {
+  if (!name.startsWith("-")) return name;
+  throw new BenchError("USAGE_ERROR", `'${name}' can't be a name, because it starts with a dash.`);
 }
 
 function formatSpaceTab(style: Style, { name, argv, role, focus }: SpaceTab, agent: string | null): string {
   const runs = role !== null ? `role ${style.accent(role)}${agent === null ? "" : ` (${style.bold(agent)})`}` : argv === null ? style.dim("shell") : formatArgv(style, argv);
   return `${style.bold(name)}: ${runs}${focus ? ` ${style.badge("focus")}` : ""}`;
-}
-
-/** Why bench can't open the layout yet. Undefined when it can. */
-export function layoutBlocker({ tabs }: SpaceLayout): BenchError | undefined {
-  if (!tabs.some(({ role }) => role === "agent")) return undefined;
-  return new BenchError("NOT_IMPLEMENTED", "Launching tabs with role = 'agent' isn't implemented yet.", {
-    hint: "Use a literal command or plain shell tab until agent launching is implemented.",
-  });
 }
 
 export interface SpaceReport {

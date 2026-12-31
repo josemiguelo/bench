@@ -19,7 +19,7 @@ bench is a CLI for your git worktrees, terminal sessions, and coding agents. It 
 | --- | --- |
 | `bench config` | `show`, `validate` |
 | `bench wt` | `list`, `show`, `add`, `merge`, `remove` |
-| `bench session` | `open`, `close`, `open-tab`, `close-tab` |
+| `bench session` | `list`, `inspect`, `open`, `close`, `open-tab`, `close-tab` |
 
 Run `bench --help` or `bench <group> --help` for details.
 
@@ -69,7 +69,16 @@ bench session open --cwd ~/notes
 bench session close fix            # keeps the worktree
 ```
 
-[docs/sessions.md](docs/sessions.md) covers layouts, single tabs, and closing spaces, and how to add another multiplexer. Herdr is the only one built in so far.
+In a [home](docs/config.md#homes), a session is work on one topic. bench remembers it when you close its space:
+
+```sh
+bench session open search --home hq
+bench session list --live
+bench session inspect hq/search
+bench session close --in hq/search
+```
+
+[docs/sessions.md](docs/sessions.md) covers layouts, single tabs, home sessions, and closing spaces, and how to add another multiplexer. Herdr is the only one built in so far.
 
 ## Configure
 

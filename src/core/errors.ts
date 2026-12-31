@@ -35,6 +35,11 @@ const EXIT_CODES = {
   MUX_EXISTS: EXIT_FAILURE,
   MUX_CONFLICT: EXIT_FAILURE,
   UNTRUSTED_LAYOUT: EXIT_FAILURE,
+  HOME_NOT_FOUND: EXIT_FAILURE,
+  SESSION_NOT_FOUND: EXIT_FAILURE,
+  AMBIGUOUS_SESSION: EXIT_FAILURE,
+  MANAGED_SESSION: EXIT_FAILURE,
+  STATE_ERROR: EXIT_FAILURE,
   NOT_IMPLEMENTED: EXIT_FAILURE,
   INTERNAL_ERROR: EXIT_FAILURE,
 } as const;
@@ -81,6 +86,16 @@ export class BenchError extends Error {
     this.exitCode = EXIT_CODES[code];
     this.hint = options.hint;
     this.details = options.details;
+  }
+}
+
+/** Runs something that can fail, and returns the BenchError instead of throwing it. */
+export async function attempt<T>(work: () => T | Promise<T>): Promise<T | BenchError> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof BenchError) return error;
+    throw error;
   }
 }
 

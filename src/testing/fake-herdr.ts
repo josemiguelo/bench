@@ -6,7 +6,7 @@ export interface FakeSpace {
   name: string | null;
   folder?: string | null;
   machine?: string | null;
-  tabs: { id: string; name: string | null }[];
+  tabs: { id: string; name: string | null; terminals?: { terminal: string | null }[] }[];
 }
 
 /** Keeps its spaces in state.json, logs each call to calls.jsonl, and fails the calls named in fail.json. */
@@ -33,11 +33,11 @@ const count = spaces.flatMap(({ tabs }) => tabs).length + 1;
 let answer = {};
 if (command === "ls") answer = { spaces };
 if (command === "space.new") {
-  spaces.push({ id: "sp" + (spaces.length + 1), name: args.name, folder: args.folder, machine: null, tabs: [{ id: "tb" + count, name: args.tab }] });
+  spaces.push({ id: "sp" + (spaces.length + 1), name: args.name, folder: args.folder, machine: null, tabs: [{ id: "tb" + count, name: args.tab, terminals: [{ terminal: "t" + count }] }] });
   answer = { space: spaces.at(-1).id, tab: "tb" + count, terminal: "t" + count };
 }
 if (command === "tab.new") {
-  spaces.find(({ id }) => id === args.space).tabs.push({ id: "tb" + count, name: args.name });
+  spaces.find(({ id }) => id === args.space).tabs.push({ id: "tb" + count, name: args.name, terminals: [{ terminal: "t" + count }] });
   answer = { tab: "tb" + count, terminal: "t" + count };
 }
 if (command === "space.close") spaces.splice(spaces.findIndex(({ id }) => id === args.id), 1);

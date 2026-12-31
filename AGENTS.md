@@ -45,10 +45,14 @@ Run all three checks before you call a change done. The smoke tests use `build/b
 | `src/mux/connectors/` | One file for each multiplexer |
 | `src/mux/layout.ts` | Picking a layout, its trust, and the commands of its tabs |
 | `src/mux/spaces.ts` | The safety rules for opening and closing spaces and tabs |
+| `src/sessions/types.ts` | The session record, as saved and as shown |
+| `src/sessions/store.ts` | Session ids, and reading and writing their files |
+| `src/sessions/resolve.ts` | Which session a command is about |
+| `src/sessions/lifecycle.ts` | Opening, closing, and observing home sessions |
 | `src/core/env.ts` | The `Env` type, and dropping git's repo variables |
 | `src/core/files.ts` | Canonical paths, `~` expansion, and safe file reads |
 | `src/core/names.ts` | The rule for safe names |
-| `src/core/lock.ts` | State directory and per-repo locks |
+| `src/core/lock.ts` | State directory, and locks per repo and per session |
 | `src/core/hooks.ts` | Filling in and running hooks |
 | `src/core/signals.ts` | Cleanup when a signal ends bench |
 | `src/core/errors.ts` | `BenchError`, error codes, exit codes |
@@ -73,7 +77,12 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - A protected branch is never rebased. After hooks, commands check that the branch and commit are still the ones the hooks saw.
 - Commands that move branches turn off git settings that stash, squash, or move other branches. Git also overwrites ignored files silently, so check for them first.
 - `bench wt` is pure git. No `src/cli/commands/wt*.ts` file imports from `src/mux/` or a session file. A test checks it.
-- `bench session open`, `close`, `open-tab`, and `close-tab` keep no records and never change a repo. Closing a space can end bench itself.
+- `src/sessions/` combines repos and the multiplexer. It never imports from `src/cli/`, and nothing in `src/mux/` or `src/repos/` imports from it. A test checks it.
+- `bench session` never changes a repo. Only home sessions (`open --home`, `close --in`) keep a record. The other forms keep none, and refuse to close a session's space or its last tab.
+- Closing a space can end bench itself, so save what has to be saved and release the lock first.
+- Session files change only under the session's lock, through `writeSession`. A file bench can't read is a `STATE_ERROR`: never skip it, and never overwrite it.
+- A new session is saved only once its space exists, so a multiplexer that fails leaves none behind.
+- Never guess a session from the current directory or branch. `src/sessions/resolve.ts` has the only rules.
 - Tests use `MockMux` for the rules, and `FakeHerdr` for the Herdr connector. `GIT_ENV` points at programs that don't exist, so no test reaches a real window.
 - `.bench.toml` of a bare repo comes from the worktree git has registered for the default branch, never from a guessed path.
 - Config names repos by their root. A path to a linked worktree is an error.
@@ -83,7 +92,7 @@ Tests sit next to the code they cover, as `*.test.ts`.
 - `src/mux/` never imports from `src/cli/`. Everything a multiplexer needs, such as its programs, variables, and hints, stays in its file in `src/mux/connectors/`. Only `src/mux/registry.ts` imports those files. A test checks both.
 - bench calls the directory of a space or tab `cwd`, as in `--cwd`. A connector translates to and from its multiplexer's own word.
 - Connectors do single steps. What is safe to reuse or close is decided in `src/mux/spaces.ts`, for all of them.
-- Never pick a multiplexer by guessing. It comes from `--mux`, `BENCH_MUX`, or the config. Only `bench session` needs one.
+- Never pick a multiplexer by guessing. It comes from `--mux`, `BENCH_MUX`, or the config. Only `bench session` needs one, and `list`, `inspect`, and `open --no-mux-space` work without.
 - `src/config/` gets the names of the multiplexers as an argument, because it can't import from `src/mux/`.
 - `src/cli/` never imports from `src/main.ts`.
 - Only `src/cli/output.ts` writes to stdout or stderr, always through `CliIo`.

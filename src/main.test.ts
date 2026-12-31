@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import pkg from "../package.json" with { type: "json" };
 import { COMMANDS } from "./cli/commands/index.ts";
@@ -8,7 +8,9 @@ import type { Env } from "./core/env.ts";
 import { lockPath, withRepoLock } from "./core/lock.ts";
 import { BenchError, toBenchError } from "./core/errors.ts";
 import { runCli } from "./main.ts";
+import { sessionPath } from "./sessions/store.ts";
 import { FakeHerdr } from "./testing/fake-herdr.ts";
+import { createHome, gitInventory } from "./testing/home-fixture.ts";
 import { GIT_ENV, git, makeScratch, RepoFixture, snapshot, writeFiles } from "./testing/git-fixture.ts";
 
 const scratch = makeScratch("bench-main-");
@@ -105,7 +107,7 @@ describe("help and version", () => {
     expect(COMMAND_GROUPS.map((group) => [group.name, Object.keys(group.commands)])).toEqual([
       ["config", ["show", "validate"]],
       ["wt", ["list", "show", "add", "merge", "remove"]],
-      ["session", ["open", "close", "open-tab", "close-tab"]],
+      ["session", ["list", "inspect", "open", "close", "open-tab", "close-tab"]],
     ]);
   });
 
@@ -211,7 +213,7 @@ describe("errors", () => {
   });
 
   test.each([
-    ...["list", "inspect", "add-repo", "handoff", "repair", "finish", "drop"].map((command) => ["session", command]),
+    ...["add-repo", "handoff", "repair", "finish", "drop"].map((command) => ["session", command]),
     ["agent"],
     ["agent", "swap"],
     ["agent", "permissions"],
@@ -2113,11 +2115,299 @@ ${extra}`,
   });
 });
 
+describe("home sessions", () => {
+  let count = 0;
+  /** A trusted home `hq`, its own state directory, and a fake Herdr. */
+  const setUp = (extra = "") => {
+    const name = `home-${++count}`;
+    const repo = createHome(join(scratch, name));
+    const config = writeConfig(`${name}-config`, {
+      "config.toml": `trusted_roots = ["${repo.path}"]
+${extra}
+[homes]
+hq = "${repo.path}"
+[layouts.dev]
+tabs = [{ name = "edit", command = ["vim", "."] }, { name = "sh", focus = true }]
+[layouts.ai]
+tabs = [{ name = "agent", role = "agent" }]
+`,
+    });
+    const fake = new FakeHerdr(join(scratch, `${name}-herdr`));
+    const state = join(scratch, `${name}-state`);
+    const env = { ...ENV, ...fake.env, BENCH_MUX: "herdr", BENCH_CONFIG_DIR: config, BENCH_STATE_DIR: state };
+    const callWith = async (more: Env, ...argv: string[]) => {
+      const { exitCode, stdout, stderr } = await runIn(scratch, { ...env, ...more }, "session", ...argv, "--json");
+      expect(stderr).toBe("");
+      return { exitCode, ...JSON.parse(stdout) };
+    };
+    const call = (...argv: string[]) => callWith({}, ...argv);
+    const open = (topic: string, ...argv: string[]) => call("open", topic, "--home", "hq", ...argv);
+    const path = (topic: string) => sessionPath(state, { home: "hq", topic });
+    return { repo, fake, state, env, call, callWith, open, path, cwd: repo.worktree("main") };
+  };
+
+  test("open, list, inspect, and close", async () => {
+    const { repo, fake, env, call, open, path, cwd } = setUp();
+    const before = gitInventory(repo);
+    const opened = await open("foo", "--layout", "dev");
+    const { session } = opened.data;
+    expect(opened).toMatchObject({ ok: true, exitCode: 0 });
+    expect(opened.data).toEqual({
+      kind: "home",
+      action: "created",
+      session: {
+        ...{ id: "hq/foo", home: "hq", topic: "foo" },
+        home_repo: { path: repo.path, default_branch: "main", reading_cwd: cwd, base_oid: git(cwd, "rev-parse", "HEAD") },
+        space: { mux: "herdr", space_id: "sp1", space_name: "hq/foo" },
+        created_at: expect.any(String),
+        updated_at: expect.any(String),
+      },
+      state_path: path("foo"),
+      space: {
+        ...{ mux: "herdr", action: "created", id: "sp1", name: "hq/foo", cwd, selected: true },
+        tabs: [{ id: "tb1", name: "edit" }, { id: "tb2", name: "sh" }],
+        layout: { name: "dev", source: expect.stringContaining("config.toml"), agent: null },
+      },
+    });
+    expect(await Bun.file(path("foo")).json()).toEqual({ version: 1, ...session });
+    expect((await runIn(scratch, env, "session", "open", "foo", "--home", "hq")).stdout).toBe(`✔ Found session 'hq/foo' already open
+  reads:      ${cwd}
+  state file: ${path("foo")}
+  mux:        herdr
+  space:      hq/foo (sp1)
+  tabs:       edit, sh
+  shown:      yes
+`);
+    expect((await runIn(scratch, env, "session", "list")).stdout).toBe(
+      `SESSION  UPDATED                   SPACE\nhq/foo   ${session.updated_at}  hq/foo (herdr)\n`,
+    );
+    const inspected = await runIn(scratch, env, "session", "inspect", "hq/foo", "--live");
+    expect(inspected.stdout).toContain(`  now:        ${session.home_repo.base_oid} (on main, same as base)\n`);
+    expect(inspected.stdout).toContain("  space:      hq/foo (herdr, open)\n");
+
+    expect(await call("close", "--in", "hq/foo", "--plan")).toMatchObject({ data: { plan: true, action: "close", session, space: { id: "sp1", name: "hq/foo", cwd }, can_proceed: true } });
+    expect(await call("close", "--in", "hq/foo")).toMatchObject({ ok: true, data: { mux: "herdr", closed: true, id: "sp1", session: { id: "hq/foo", space: null } } });
+    expect(fake.spaces).toEqual([]);
+    expect((await call("close", "--in", "hq/foo")).error.code).toBe("MUX_NOT_FOUND");
+    expect(await call("close", "--in", "hq/foo", "--if-open")).toMatchObject({ ok: true, data: { closed: false, reason: "not_open" } });
+    const listed = (await call("list")).data.sessions;
+    expect(listed).toMatchObject([{ id: "hq/foo", space: null }]);
+    expect(listed[0]).not.toHaveProperty("version");
+    expect(gitInventory(repo)).toBe(before);
+  });
+
+  test("a plan needs no state directory, and changes nothing", async () => {
+    const { repo, fake, state, env, open, path, cwd } = setUp();
+    const before = snapshot(repo.path);
+    expect((await open("foo", "--plan", "--dont-focus", "--name", "mine")).data).toEqual({
+      kind: "home",
+      plan: true,
+      action: "create",
+      session: {
+        ...{ id: "hq/foo", home: "hq", topic: "foo" },
+        home_repo: { path: repo.path, default_branch: "main", reading_cwd: cwd, base_oid: git(cwd, "rev-parse", "HEAD") },
+      },
+      state_path: path("foo"),
+      space: {
+        ...{ mux: "herdr", action: "create", id: null, name: "mine", cwd, select: false },
+        layout: { name: null, source: null, agent: null },
+        tabs: [{ name: "shell", argv: null, role: null, focus: true }],
+      },
+      can_proceed: true,
+      blockers: [],
+    });
+    expect((await open("foo", "--plan", "--no-mux-space")).data).toMatchObject({ space: null, can_proceed: true });
+    expect((await open("main", "--plan")).data).toMatchObject({ can_proceed: false, blockers: [{ code: "PROTECTED_REF" }] });
+    expect((await open("foo", "--plan", "--layout", "ai", "--agent", "codex")).data).toMatchObject({
+      space: { layout: { agent: "codex" }, tabs: [{ role: "agent", argv: null }] },
+      can_proceed: false,
+      blockers: [{ code: "NOT_IMPLEMENTED" }],
+    });
+    fake.fail({ ls: { stderr: "no window" } });
+    expect((await open("foo", "--plan")).data).toMatchObject({ space: { action: "unknown" }, can_proceed: false, blockers: [{ code: "MUX_ERROR" }] });
+    expect((await runIn(scratch, env, "session", "open", "foo", "--home", "hq", "--plan")).stdout).toContain("can proceed: ✖ no");
+    expect(existsSync(state)).toBe(false);
+    expect(await open("foo", "--layout", "ai")).toMatchObject({ exitCode: 1, error: { code: "NOT_IMPLEMENTED" } });
+    expect(existsSync(join(state, "sessions"))).toBe(false);
+    expect(fake.changes).toEqual([]);
+    expect(snapshot(repo.path)).toEqual(before);
+  });
+
+  test("an untrusted home shows its plan without a layout", async () => {
+    const { repo, env } = setUp();
+    const config = writeConfig(`untrusted-home-${count}`, { "config.toml": `[homes]\nhq = "${repo.path}"\n` });
+    const argv = ["session", "open", "foo", "--home", "hq", "--config-dir", config];
+    const { stdout } = await runIn(scratch, env, ...argv, "--plan", "--json");
+    expect(JSON.parse(stdout).data).toMatchObject({ space: { layout: null, tabs: [] }, can_proceed: false, blockers: [{ code: "CONFIG_ERROR", hint: expect.stringContaining("trusted_roots") }] });
+    expect((await runIn(scratch, env, ...argv, "--plan")).stdout).toContain("layout:      unknown");
+  });
+
+  test("a multiplexer that fails leaves no session", async () => {
+    const { fake, state, open } = setUp();
+    for (const step of ["ls", "space.new"]) {
+      fake.fail({ [step]: { stderr: "no window" } });
+      const failed = await open("foo");
+      expect(failed).toMatchObject({ exitCode: 1, ok: false, error: { code: "MUX_ERROR" } });
+      expect(failed).not.toHaveProperty("data");
+    }
+    expect(existsSync(join(state, "sessions"))).toBe(false);
+  });
+
+  test("a dirty checkout only warns when the space is open already", async () => {
+    const { fake, open, call, cwd } = setUp();
+    await open("foo");
+    writeFiles(cwd, { "new.txt": "" });
+    const again = await open("foo");
+    expect(again).toMatchObject({ ok: true, data: { space: { action: "reused", selected: true } }, warnings: [`${cwd} has uncommitted changes; focusing the existing space anyway.`] });
+    expect((await open("bar")).error.code).toBe("DIRTY_WORKTREE");
+    await call("close", "--in", "hq/foo");
+    expect((await open("foo")).error.code).toBe("DIRTY_WORKTREE");
+    expect(fake.spaces).toEqual([]);
+  });
+
+  test("refuses flags that contradict each other", async () => {
+    const { fake, state, call, open } = setUp();
+    for (const argv of [["--cwd", "."], ["--repo", "hq"], ["--no-mux-space", "--dont-focus"], ["--no-mux-space", "--mux", "herdr"], ["--no-mux-space", "--name", "x"], ["--agent", "codex"], ["--name=-x"]]) {
+      for (const plan of [[], ["--plan"]]) expect(await open("foo", ...argv, ...plan)).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    }
+    for (const argv of [
+      ["open", "--home", "hq"],
+      ["open", "foo", "--no-mux-space"],
+      ["list", "--mux", "herdr"],
+      ["list", "--home", "a/b"],
+      ["inspect", "foo"],
+      ["close", "--in", "foo"],
+      ["close", "foo", "--in", "hq/foo"],
+      ["close", "--in", "hq/foo", "--repo", "hq"],
+      ["close", "--in", "hq/foo", "--id", "x"],
+      ["close", "--in", "hq/foo", "--name", "x"],
+      ["close", "--in", "hq/foo", "--expect-cwd", "."],
+    ]) {
+      expect(await call(...argv)).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+    }
+    expect((await call("open", "foo", "--home", "nope")).error.code).toBe("HOME_NOT_FOUND");
+    expect((await call("close", "--in", "hq/nope", "--if-open")).error.code).toBe("SESSION_NOT_FOUND");
+    expect(fake.changes).toEqual([]);
+    expect(existsSync(join(state, "sessions"))).toBe(false);
+  });
+
+  test("list works offline, and asks the multiplexer only with --live", async () => {
+    const { fake, env, callWith, call, open, path } = setUp();
+    expect((await runIn(scratch, env, "session", "list")).stdout).toBe("No sessions.\n");
+    await open("foo");
+    await open("bar", "--no-mux-space");
+    fake.spaces = [...fake.spaces, { id: "mine", name: "notes", folder: "/notes", tabs: [] }];
+    const offline = await callWith({ BENCH_MUX: "nonsense", BENCH_CONFIG_DIR: INVALID }, "list");
+    expect(offline.data).toEqual({ sessions: [expect.objectContaining({ id: "hq/bar" }), expect.objectContaining({ id: "hq/foo" })], unreadable: [] });
+    expect(offline.data.sessions[1]).not.toHaveProperty("space_status");
+    expect((await call("list", "--home", "other")).data.sessions).toEqual([]);
+
+    expect((await call("list", "--live")).data).toMatchObject({
+      mux: "herdr",
+      sessions: [{ id: "hq/bar", space_status: "closed" }, { id: "hq/foo", space_status: "open" }],
+      untracked_spaces: [{ id: "mine", name: "notes", cwd: "/notes" }],
+    });
+    // Another home's space is still tracked.
+    expect((await call("list", "--live", "--home", "other")).data.untracked_spaces).toHaveLength(1);
+    expect((await callWith({ BENCH_MUX: undefined }, "list", "--live")).error.code).toBe("MUX_NOT_CONFIGURED");
+
+    fake.fail({ ls: { stderr: "no window" } });
+    expect(await call("list", "--live")).toMatchObject({
+      ok: true,
+      data: { sessions: [{}, { id: "hq/foo", space_status: "unknown", space_status_reason: expect.stringContaining("no window") }], untracked_spaces: null },
+      warnings: [expect.stringContaining("no window")],
+    });
+    expect((await runIn(scratch, env, "session", "list", "--live")).stdout).toContain("Other spaces in herdr:\n  unknown\n");
+
+    writeFileSync(path("bad"), "{");
+    expect(await call("list")).toMatchObject({ exitCode: 1, error: { code: "STATE_ERROR" }, data: { sessions: [{}, {}], unreadable: [{ path: path("bad") }] } });
+  });
+
+  test("inspect finds the session, and sees the default branch move", async () => {
+    const { repo, fake, callWith, call, open, path } = setUp();
+    const { data } = await open("foo");
+    const { base_oid } = data.session.home_repo;
+    const off = { BENCH_MUX: undefined };
+    expect((await callWith({ ...off, BENCH_SESSION_ID: "hq/foo" }, "inspect")).data).toEqual({
+      session: data.session,
+      source: "BENCH_SESSION_ID",
+      state_path: path("foo"),
+      reading: { path: repo.worktree("main"), branch: "main", head_oid: base_oid, base_oid, moved: false },
+    });
+    expect((await callWith({ HC_TERMINAL_ID: "t1" }, "inspect")).data).toMatchObject({ source: "terminal", session: { id: "hq/foo" } });
+    for (const env of [off, { HC_TERMINAL_ID: "t99" }, { ...off, HC_TERMINAL_ID: "t1" }]) {
+      expect(await callWith(env, "inspect")).toMatchObject({ exitCode: 1, error: { code: "SESSION_NOT_FOUND" } });
+    }
+    expect((await callWith({ HC_TERMINAL_ID: "t1", BENCH_SESSION_ID: "hq/gone" }, "inspect")).error.code).toBe("SESSION_NOT_FOUND");
+    expect(await callWith({ HC_TERMINAL_ID: "t1", BENCH_SESSION_ID: "gone" }, "inspect")).toMatchObject({ exitCode: 2, error: { code: "USAGE_ERROR" } });
+
+    const head_oid = repo.commit("main", "more.txt");
+    expect((await call("inspect", "hq/foo", "--live")).data).toMatchObject({ reading: { head_oid, base_oid, moved: true }, space_status: "open" });
+    fake.spaces = [];
+    expect((await call("inspect", "hq/foo", "--live")).data.space_status).toBe("closed");
+    fake.fail({ ls: { stderr: "no window" } });
+    expect(await call("inspect", "hq/foo", "--live")).toMatchObject({ ok: true, data: { space_status: "unknown" } });
+  });
+
+  test("only --in closes the space of a session", async () => {
+    const { fake, call, open, path } = setUp();
+    await open("foo");
+    const changes = fake.changes.length;
+    const refusal = { code: "MANAGED_SESSION", hint: "Run 'bench session close --in hq/foo'." };
+    for (const argv of [["--id", "sp1"], ["--name", "hq/foo"], ["--name", "hq/foo", "--if-open"]]) {
+      expect(await call("close", ...argv)).toMatchObject({ exitCode: 1, error: refusal });
+      expect((await call("close", ...argv, "--plan")).data).toMatchObject({ can_proceed: false, blockers: [refusal] });
+    }
+    fake.spaces = [...fake.spaces, { id: "mine", name: "notes", tabs: [] }];
+    writeFileSync(path("bad"), "{");
+    // It could be the space of the session bench can't read.
+    expect((await call("close", "--id", "mine")).error.code).toBe("STATE_ERROR");
+    expect(fake.changes).toHaveLength(changes);
+    rmSync(path("bad"));
+    expect((await call("close", "--id", "mine")).data.closed).toBe(true);
+  });
+
+  test("a worktree's name doesn't get around it", async () => {
+    const { call, open } = setUp();
+    await open("foo", "--name", "hq main");
+    expect((await call("close", "main", "--repo", "hq")).error.code).toBe("MANAGED_SESSION");
+  });
+
+  test("close-tab closes extra tabs of a session, but never the last one", async () => {
+    const { fake, call, open, path } = setUp();
+    await open("foo", "--layout", "dev");
+    writeFileSync(path("bad"), "{");
+    // With more tabs left, the space stays, so it doesn't matter whose it is.
+    expect((await call("close-tab", "--space", "hq/foo", "--name", "edit")).data.closed).toBe(true);
+    expect((await call("close-tab", "--id", "tb2")).error.code).toBe("STATE_ERROR");
+    rmSync(path("bad"));
+    const refusal = { code: "MANAGED_SESSION", hint: "Run 'bench session close --in hq/foo'." };
+    for (const argv of [["--id", "tb2"], ["--space", "hq/foo", "--name", "sh"]]) {
+      expect(await call("close-tab", ...argv)).toMatchObject({ exitCode: 1, error: refusal });
+      expect((await call("close-tab", ...argv, "--plan")).data).toMatchObject({ can_proceed: false, blockers: [refusal] });
+    }
+    expect(fake.spaces).toMatchObject([{ tabs: [{ name: "sh" }] }]);
+    fake.spaces = [...fake.spaces, { id: "mine", name: "notes", tabs: [{ id: "only", name: "only" }] }];
+    expect((await call("close-tab", "--id", "only")).data.closed).toBe(true);
+  });
+
+  test("color appears in text only", async () => {
+    const { env, open } = setUp();
+    await open("foo");
+    const escape = String.fromCharCode(27);
+    const colored = { ...env, FORCE_COLOR: "1" };
+    for (const argv of [["open", "foo", "--home", "hq", "--plan"], ["open", "foo", "--home", "hq"], ["list", "--live"], ["inspect", "hq/foo", "--live"], ["close", "--in", "hq/foo", "--plan"]]) {
+      expect((await runIn(scratch, colored, "session", ...argv, "--json")).stdout).not.toContain(escape);
+      expect((await runIn(scratch, colored, "session", ...argv)).stdout).toContain(escape);
+    }
+  });
+});
+
 describe("smoke", () => {
   test.each([
     [["--version", "--json"], 0, { ok: true, data: { version: pkg.version } }],
     [["--bogus", "--json"], 2, { ok: false, error: { code: "UNKNOWN_FLAG" } }],
-    [["session", "list", "--json"], 2, { ok: false, error: { code: "UNKNOWN_COMMAND" } }],
+    [["session", "repair", "--json"], 2, { ok: false, error: { code: "UNKNOWN_COMMAND" } }],
     [["config", "show", "--config-dir", VALID, "--json"], 0, { ok: true, data: { homes: [{ id: "hq" }] } }],
     [["config", "validate", "--config-dir", VALID, "--json"], 0, { ok: true, data: { valid: true } }],
     [["config", "validate", "--config-dir", INVALID, "--json"], 1, { ok: false, error: { code: "CONFIG_ERROR" } }],

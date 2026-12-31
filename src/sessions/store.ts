@@ -1,0 +1,211 @@
+import { randomUUID } from "node:crypto";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
+import { BenchError } from "../core/errors.ts";
+import { describeReadError, readOptionalFile } from "../core/files.ts";
+import { hashSession, type SessionKey } from "../core/lock.ts";
+import { isSafeId, SAFE_ID_RULE } from "../core/names.ts";
+import type { SessionRecord } from "./types.ts";
+
+// One JSON file per session. Reading never creates anything. Callers that write hold the session's lock.
+
+export interface SessionId extends SessionKey {
+  /** `<home>/<topic>`. */
+  id: string;
+}
+
+/** Undefined when the text isn't exactly `<home>/<topic>` with two safe names. */
+export function parseSessionId(text: string): SessionId | undefined {
+  const [home, topic, ...rest] = text.split("/");
+  if (home === undefined || topic === undefined || rest.length > 0 || !isSafeId(home) || !isSafeId(topic)) return undefined;
+  return { id: text, home, topic };
+}
+
+/** Throws USAGE_ERROR when a part isn't a safe name. */
+export function sessionId(home: string, topic: string): SessionId {
+  for (const name of [home, topic]) {
+    if (!isSafeId(name)) throw new BenchError("USAGE_ERROR", `'${name}' ${SAFE_ID_RULE}.`);
+  }
+  return { id: `${home}/${topic}`, home, topic };
+}
+
+/** The names are for people. The hash keeps names apart that differ only in case. */
+export function sessionPath(stateDir: string, session: SessionKey): string {
+  return join(stateDir, "sessions", session.home, `${session.topic}.${hashSession(session).slice(0, 8)}.json`);
+}
+
+/** Undefined when there is no such session. Throws STATE_ERROR when its file can't be used. */
+export function readSession(stateDir: string, session: SessionId): SessionRecord | undefined {
+  const path = sessionPath(stateDir, session);
+  const record = readRecord(path);
+  if (record !== undefined && record.id !== session.id) throw corrupt(path, `it describes the session '${record.id}'`);
+  return record;
+}
+
+export interface UnreadableSession {
+  /** A session file, or a directory of them. */
+  path: string;
+  error: BenchError;
+}
+
+export interface SessionList {
+  /** Sorted by id. */
+  sessions: SessionRecord[];
+  unreadable: UnreadableSession[];
+}
+
+/** Reads every session. A file that can't be used is reported, never skipped. */
+export function listSessions(stateDir: string): SessionList {
+  const root = join(stateDir, "sessions");
+  const list: SessionList = { sessions: [], unreadable: [] };
+  const report = (path: string, work: () => void): void => {
+    try {
+      work();
+    } catch (error) {
+      if (!(error instanceof BenchError)) throw error;
+      list.unreadable.push({ path, error });
+    }
+  };
+  report(root, () => {
+    for (const home of listDirectory(root)) {
+      const dir = join(root, home);
+      report(dir, () => {
+        // Such as the files macOS leaves in directories.
+        if (statSync(dir, { throwIfNoEntry: false })?.isFile()) return;
+        for (const file of listDirectory(dir).filter((name) => name.endsWith(".json"))) {
+          const path = join(dir, file);
+          report(path, () => {
+            const record = readRecord(path);
+            // It can be gone by now.
+            if (record === undefined) return;
+            if (!isSameFile(path, sessionPath(stateDir, record))) throw corrupt(path, `it describes the session '${record.id}'`);
+            list.sessions.push(record);
+          });
+        }
+      });
+    }
+  });
+  list.sessions.sort((a, b) => (a.id < b.id ? -1 : 1));
+  return list;
+}
+
+/** Every session, for decisions that need to know them all. Throws STATE_ERROR when one can't be read. */
+export function requireSessions(stateDir: string): SessionRecord[] {
+  const { sessions, unreadable } = listSessions(stateDir);
+  if (unreadable[0] !== undefined) throw unreadable[0].error;
+  return sessions;
+}
+
+/** Replaces the session's file in one step, so nobody ever reads half of it. */
+export function writeSession(stateDir: string, record: SessionRecord): void {
+  const path = sessionPath(stateDir, record);
+  const dir = dirname(path);
+  const temporary = join(dir, `.${randomUUID()}.tmp`);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const own of [dirname(dir), dir]) chmodSync(own, 0o700);
+    try {
+      const file = openSync(temporary, "wx", 0o600);
+      try {
+        writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+        fsyncSync(file);
+      } finally {
+        closeSync(file);
+      }
+      renameSync(temporary, path);
+    } catch (error) {
+      rmSync(temporary, { force: true });
+      throw error;
+    }
+  } catch (error) {
+    throw new BenchError("STATE_ERROR", `bench can't save the session '${record.id}' in ${dir}: ${(error as Error).message}`, {
+      hint: "Make that directory writable, or set BENCH_STATE_DIR to another one.",
+      cause: error,
+    });
+  }
+}
+
+/** Empty when it doesn't exist. */
+function listDirectory(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+    throw new BenchError("STATE_ERROR", `bench can't list the sessions in ${dir}: ${(error as Error).message}`, { cause: error });
+  }
+}
+
+/** On a disk that ignores case, homes that differ only in case share a directory. */
+function isSameFile(path: string, other: string): boolean {
+  if (path === other) return true;
+  const [a, b] = [path, other].map((file) => statSync(file, { throwIfNoEntry: false }));
+  return a !== undefined && b !== undefined && a.dev === b.dev && a.ino === b.ino;
+}
+
+function readRecord(path: string): SessionRecord | undefined {
+  let text: string | undefined;
+  try {
+    text = readOptionalFile(path);
+  } catch (error) {
+    throw new BenchError("STATE_ERROR", `${path} ${describeReadError(error)}.`, { cause: error });
+  }
+  if (text === undefined) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (cause) {
+    throw corrupt(path, "it isn't valid JSON", cause);
+  }
+  const problem = findProblem(value);
+  if (problem !== undefined) throw corrupt(path, problem);
+  return value as SessionRecord;
+}
+
+function corrupt(path: string, problem: string, cause?: unknown): BenchError {
+  return new BenchError("STATE_ERROR", `bench can't use the session file ${path}: ${problem}.`, {
+    hint: "Fix the file, or move it away. bench never changes a session file it can't read.",
+    cause,
+  });
+}
+
+type Check = (value: unknown) => boolean;
+type Checks = Record<string, Check>;
+
+const isText: Check = (value) => typeof value === "string" && value !== "";
+const isPath: Check = (value) => typeof value === "string" && isAbsolute(value);
+const isTime: Check = (value) => typeof value === "string" && !Number.isNaN(Date.parse(value));
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const HOME_REPO: Checks = { path: isPath, default_branch: isText, reading_cwd: isPath, base_oid: isText };
+const SPACE: Checks = { mux: isText, space_id: isText, space_name: isText };
+const RECORD: Checks = {
+  version: (value) => value === 1,
+  id: isText,
+  home: isText,
+  topic: isText,
+  home_repo: isObject,
+  space: (value) => value === null || isObject(value),
+  created_at: isTime,
+  updated_at: isTime,
+};
+
+/** The first thing wrong with a record, in words that follow the path. */
+function findProblem(value: unknown): string | undefined {
+  if (!isObject(value)) return "it isn't a JSON object";
+  if (value.version !== 1) return `its version is ${JSON.stringify(value.version) ?? "missing"}, and bench reads version 1`;
+  const problem =
+    checkFields(value, RECORD) ??
+    checkFields(value.home_repo as Record<string, unknown>, HOME_REPO, "home_repo.") ??
+    (value.space === null ? undefined : checkFields(value.space as Record<string, unknown>, SPACE, "space."));
+  if (problem !== undefined) return problem;
+  const id = parseSessionId(value.id as string);
+  return id !== undefined && id.home === value.home && id.topic === value.topic ? undefined : "'id' doesn't match 'home' and 'topic'";
+}
+
+function checkFields(value: Record<string, unknown>, checks: Checks, prefix = ""): string | undefined {
+  const wrong = Object.keys(checks).find((name) => !checks[name]!(value[name]));
+  if (wrong !== undefined) return `'${prefix}${wrong}' is missing or wrong`;
+  const unknown = Object.keys(value).find((name) => !Object.hasOwn(checks, name));
+  return unknown === undefined ? undefined : `'${prefix}${unknown}' isn't a field bench knows`;
+}

@@ -106,17 +106,26 @@ An invalid global config stops every command that reads it with `CONFIG_ERROR`. 
 | --- | --- |
 | `session open` | `kind`: `worktree`, with `repo` and `worktree`, or `cwd`, for `--cwd`. Then `space` (an opened space) |
 | `session open --plan` | `kind` and what comes with it, `plan` (always `true`), `space` (a planned space), `can_proceed`, `blockers[]` |
+| `session open --home` | `kind` (`home`), `action` (`created` or `reused`), `session` (a session), `state_path`, `space` (an opened space) or null |
+| `session open --home --plan` | `kind` (`home`), `plan` (always `true`), `action` (`create` or `reuse`), `session` (`id`, `home`, `topic`, `home_repo`), `state_path`, `space` (a planned space) or null, `can_proceed`, `blockers[]` |
+| `session list` | `sessions[]` (a session with `state_path`), `unreadable[]` (`path`, `error`). With `--live` also `mux`, `untracked_spaces[]` (`id`, `name`, `cwd`, `machine`) or null when unknown, and the space status in each session |
+| `session inspect` | `session`, `source` (`argument`, `BENCH_SESSION_ID`, or `terminal`), `state_path`, `reading`. With `--live` also `mux` and the space status |
 | `session open-tab` | `tab`: `mux`, `action` (`created` or `reused`), `space` (`id`, `name`), `id`, `name`, `cwd`, `argv` (null for a plain shell), `terminal` (null when reused or unknown), `selected` |
 | `session open-tab --plan` | `plan` (always `true`), `mux`, `action` (`create`, `reuse`, or `unknown`), `space` or null, `id` or null, the request, `can_proceed`, `blockers[]` |
 | `session close` | `mux`, `closed`, then `id` and `name`, or `reason`: `not_open` |
 | `session close --plan` | `plan` (always `true`), `mux`, `action` (`close`, `not_open`, or `unknown`), `space` (`id`, `name`, `cwd`) or null, `can_proceed`, `blockers[]` |
+| `session close --in` | The same as `session close`, and `session` as it is saved now |
+| `session close --in --plan` | The same as `session close --plan`, and `session` |
 | `session close-tab` | `mux`, `closed`, then `id`, `name`, and `space` (`id`, `name`), or `reason`: `not_open` |
 | `session close-tab --plan` | `plan` (always `true`), `mux`, `action` (`close`, `not_open`, or `unknown`), `tab` (`id`, `name`) or null, `space` (`id`, `name`) or null, `can_proceed`, `blockers[]` |
 
 `mux` is the name of the multiplexer. It is in the `space` of `session open` and the `tab` of `session open-tab`, or next to `action` or `closed`.
 
 - **An opened space** has `mux`, `action` (`created` or `reused`), `id`, `name`, `cwd`, `selected`, `tabs[]` (`id`, `name`), and `layout` (`name`, `source`, `agent`, each can be null). `agent` is null unless a tab has `role = "agent"`. A reused space can have other tabs than the layout.
-- **A planned space** has `mux`, `action` (`create`, `reuse`, or `unknown`), `id` or null, `name`, `cwd`, `select`, `layout`, `tabs[]` (`name`, `argv`, `role`: `agent` or null, `focus`), and `error` when the action is `unknown`. A tab's `argv` is null for a plain shell, and when it has a `role`.
+- **A planned space** has `mux`, `action` (`create`, `reuse`, or `unknown`), `id` or null, `name`, `cwd`, `select`, `layout`, `tabs[]` (`name`, `argv`, `role`: `agent` or null, `focus`), and `error` when the action is `unknown`. A tab's `argv` is null for a plain shell, and when it has a `role`. For a home session, `cwd` is null when bench can't tell the checkout. `layout` is null, with no tabs, when you don't trust the home.
+- **A session** has `id` (`<home>/<topic>`), `home`, `topic`, `home_repo` (`path`, `default_branch`, `reading_cwd`, `base_oid`), `space` (`mux`, `space_id`, `space_name`) or null, `created_at`, and `updated_at`. In a plan, the fields of `home_repo` that bench can't tell are null.
+- **The space status** is `space_status`: `open`, `closed`, or `unknown`, with `space_status_reason`. A multiplexer that doesn't answer is a warning.
+- **`reading`** is the home's checkout now: `path`, `branch` or null, `head_oid` or null, `base_oid`, and `moved`: true, false, or null with a `reason`.
 
 ### Plans
 
@@ -145,7 +154,8 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 - `wt merge` with a failed `post_merge` hook: `merged` is true. The target has moved.
 - `wt remove` with a failed `pre_remove` hook, a new blocker after the hooks, or a branch or commit the hooks changed: `removed` is false. `worktree` is what bench saw before a changed branch or commit.
 - `wt remove --delete-branch` when git can't delete the branch: `removed` is true, `branch.deleted` is false.
-- `session open` and `session open-tab` when only part worked: `action` is `created`, and `tabs[]` or `selected` says how far it got.
+- `session open` and `session open-tab` when only part worked: `action` is `created`, and `tabs[]` or `selected` says how far it got. With `--home`, the session is saved.
+- `session list` with a session file bench can't read: `sessions[]` has the others, `unreadable[]` the rest.
 
 ## Config errors
 
@@ -166,7 +176,7 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 
 - `file` is an absolute path. For a file read from a commit it is `<repo>@HEAD:.bench.toml`.
 - `field` is a path inside the file, such as `hooks.post_add[0].argv`. It is absent when the problem is the whole file.
-- `details` is absent when the problem isn't in a config file, such as a config or state directory bench can't use, or when `worktree_dir` isn't set leads into a normal clone's working tree, or leaves an untrusted repo.
+- `details` is absent when the problem isn't in a config file, such as a config or state directory bench can't use, or when `worktree_dir` isn't set, leads into a normal clone's working tree, or leaves an untrusted repo.
 
 ## Error codes
 
@@ -177,18 +187,18 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `UNKNOWN_FLAG` | 2 | The flag doesn't exist |
 | `MISSING_FLAG_VALUE` | 2 | A flag needs a value and has none |
 | `UNEXPECTED_FLAG_VALUE` | 2 | A boolean flag was given a value |
-| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, bench can't use its state directory, a path in it leads to a linked worktree, a home has a problem during `wt merge` or `wt remove`, or `wt add` has no usable `worktree_dir` |
+| `CONFIG_ERROR` | 1 | The config is invalid, bench can't find or read it, bench can't use its state directory, a path in it leads to a linked worktree, a home has a problem during `wt merge` or `wt remove`, `wt add` has no usable `worktree_dir`, or the home of a session isn't trusted or has no `[home]` |
 | `NOT_IN_GIT_REPO` | 1 | The current directory, or the `--repo` path, isn't in a git repo |
 | `REPO_NOT_FOUND` | 1 | The `--repo` path doesn't exist, or no home, named repo, or member has this name |
 | `AMBIGUOUS_REPO` | 1 | The `--repo` name stands for more than one repo |
 | `WORKTREE_NOT_FOUND` | 1 | No worktree has this directory name or branch, or the directory to open is missing |
 | `AMBIGUOUS_WORKTREE` | 1 | The name matches more than one worktree |
 | `GIT_ERROR` | 1 | git is missing, can't read the repo, or refuses the change. Also: a worktree that is locked, has no branch to merge, or changed its branch or commit while the hooks ran |
-| `LOCKED` | 1 | Another bench command is changing this repo, or left its lock behind |
+| `LOCKED` | 1 | Another bench command is changing this repo or session, or left its lock behind |
 | `HOOK_FAILED` | 1 | A hook with `fail_closed` failed, or a hook needs a value bench doesn't have |
 | `UNTRUSTED_HOOK` | 1 | The repo's `.bench.toml` sets hooks, and the repo isn't in `trusted_roots` |
-| `PROTECTED_REF` | 1 | The worktree to remove has the default or a protected branch, or is the repo itself. Or the branch to rebase is protected |
-| `DIRTY_WORKTREE` | 1 | The worktree has changes, or bench can't tell |
+| `PROTECTED_REF` | 1 | The worktree to remove has the default or a protected branch, or is the repo itself. Or the branch to rebase is protected. Or a session's topic has the name of a protected branch |
+| `DIRTY_WORKTREE` | 1 | The worktree has changes, or bench can't tell. For a session, that is the home's checkout |
 | `UNMERGED_BRANCH` | 1 | The branch isn't merged into the default branch, git would refuse to delete it, or bench can't tell |
 | `WORKTREE_EXISTS` | 1 | The path is taken, or the branch is already checked out |
 | `BRANCH_EXISTS` | 1 | The new branch already exists |
@@ -201,8 +211,13 @@ Each has `phase`, `name`, `argv`, `source`, `status` (`ok` or `failed`), `reason
 | `MUX_ERROR` | 1 | bench can't reach the multiplexer, or it reports a problem |
 | `MUX_NOT_FOUND` | 1 | The multiplexer has no such space or tab |
 | `MUX_EXISTS` | 1 | The space already has a tab with this name |
-| `MUX_CONFLICT` | 1 | More than one space or tab has this name, or the space is on another directory or machine |
+| `MUX_CONFLICT` | 1 | More than one space or tab has this name, or the space is on another directory or machine. Or a session's space has another name than bench gave it, or is in another multiplexer |
 | `UNTRUSTED_LAYOUT` | 1 | The layout that the repo's `.bench.toml` writes or names runs commands or has a tab with a `role`, and the repo isn't in `trusted_roots` |
+| `HOME_NOT_FOUND` | 1 | `[homes]` has no home with this name |
+| `SESSION_NOT_FOUND` | 1 | There is no such session, or you named none and bench can't tell which one you mean |
+| `AMBIGUOUS_SESSION` | 1 | The terminal's space belongs to more than one session |
+| `MANAGED_SESSION` | 1 | The space, or the space this is the last tab of, belongs to a session. Only `session close --in` closes it |
+| `STATE_ERROR` | 1 | bench can't read or save a session file, or the session was created in another checkout |
 | `NOT_IMPLEMENTED` | 1 | Launching a tab with `role = "agent"` is planned but not available yet |
 | `INTERNAL_ERROR` | 1 | bench hit a bug |
 

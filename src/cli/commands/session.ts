@@ -1,10 +1,10 @@
 import { statSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { BenchError } from "../../core/errors.ts";
+import { attempt, BenchError } from "../../core/errors.ts";
 import { canonicalPath, canonicalPrefix, expandTilde, homeDir } from "../../core/files.ts";
-import { findRepo, type RepoLocation } from "../../git/repo.ts";
+import { atRoot, findRepo, type RepoLocation } from "../../git/repo.ts";
 import { listRegistered, type RegisteredWorktree } from "../../git/worktrees.ts";
-import { resolveLayout } from "../../mux/layout.ts";
+import { layoutBlocker, resolveLayout } from "../../mux/layout.ts";
 import type { MuxConnector } from "../../mux/types.ts";
 import { type CloseRequest, closeSpace, closeTab, openTab, planClose, planCloseTab, planTab } from "../../mux/spaces.ts";
 import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
@@ -12,11 +12,11 @@ import type { FlagValues } from "../args.ts";
 import { type CommandInput, type CommandResult, defineCommand } from "../command.ts";
 import { type Field, formatArgv, formatBlock, formatOutcome } from "../format.ts";
 import type { Style } from "../style.ts";
+import { closeManaged, HOME_FLAGS, managedBy, openHome } from "./session-managed.ts";
 import {
-  attempt,
+  checkName,
   chooseMux,
   LAYOUT_FLAGS,
-  layoutBlocker,
   MUX_FLAGS,
   openSpaceSpec,
   planSpaceSpec,
@@ -27,16 +27,17 @@ import {
 } from "./session-shared.ts";
 import { CONFIG_FLAGS, homeWarnings, openGlobalConfig, type OpenedWorkspace, openWorkspace, REPO_FLAGS } from "./shared.ts";
 import { summarize, withoutRepeats } from "./wt.ts";
-import { atRoot, type ChangeTarget, describeBlockers, findTarget, openTarget, planFields } from "./wt-shared.ts";
+import { type ChangeTarget, describeBlockers, findTarget, openTarget, planFields } from "./wt-shared.ts";
 
 const PLAN_FLAG = { type: "boolean", summary: "Show what would happen, and change nothing" } as const;
 
-/** Opens a space for a worktree, or with `--cwd` for any directory. Keeps no record of it. */
+/** Opens a space for a worktree, or with `--cwd` for any directory, and keeps no record of it. With `--home`, opens a session. */
 export const sessionOpen = defineCommand({
   flags: {
     ...REPO_FLAGS,
     cwd: { type: "value", valueName: "dir", summary: "Open this directory instead of a worktree" },
-    name: { type: "value", valueName: "space", summary: "Name of the space (default: '<repo> <worktree>', or with --cwd the directory's name)" },
+    name: { type: "value", valueName: "space", summary: "Name of the space (default: '<repo> <worktree>', the directory's name, or '<home>/<topic>')" },
+    ...HOME_FLAGS,
     ...LAYOUT_FLAGS,
     ...MUX_FLAGS,
     plan: PLAN_FLAG,
@@ -45,8 +46,10 @@ export const sessionOpen = defineCommand({
   args: [{ name: "name", required: false }],
   async run(input): Promise<CommandResult> {
     const { flags, args, style } = input;
-    if (flags.cwd !== undefined) rejectWorktree(input, "--cwd");
     if (flags.name !== undefined) checkName(flags.name);
+    if (flags.home !== undefined) return openHome(input, flags.home);
+    if (flags["no-mux-space"]) throw new BenchError("USAGE_ERROR", "'--no-mux-space' only works together with '--home'.");
+    if (flags.cwd !== undefined) rejectWorktree(input, "--cwd");
     const { mux, space, details, warnings } =
       flags.cwd === undefined ? await worktreeSource(input, args.name) : await cwdSource(input, flags.cwd);
     if (flags.plan) {
@@ -182,10 +185,11 @@ export const sessionOpenTab = defineCommand({
   },
 });
 
-/** Closes the space of a worktree, or with `--id` or `--name` any space. Never touches the worktree. */
+/** Closes the space of a worktree, with `--in` of a session, or with `--id` or `--name` any other space. Never touches the worktree. */
 export const sessionClose = defineCommand({
   flags: {
     ...REPO_FLAGS,
+    in: { type: "value", valueName: "home/topic", summary: "Close the space of this session, and keep the session" },
     id: { type: "value", valueName: "space-id", summary: "Close the space with this id instead of a worktree's" },
     name: { type: "value", valueName: "space", summary: "Close the space with this name instead of a worktree's" },
     "expect-cwd": { type: "value", valueName: "dir", summary: "With --id or --name: only close it if it is open on this directory" },
@@ -197,9 +201,10 @@ export const sessionClose = defineCommand({
   args: [{ name: "name", required: false }],
   async run(input): Promise<CommandResult> {
     const { flags, args, style } = input;
+    if (flags.in !== undefined) return closeManaged(input, flags.in);
     const { mux, warnings, ...space } =
       flags.id === undefined && flags.name === undefined ? await worktreeSpace(input, args.name) : rawSpace(input);
-    const request = { ...space, if_open: flags["if-open"] };
+    const request = { ...space, if_open: flags["if-open"], managed: managedBy(input, mux) };
     const label = style.accent(space.name ?? space.id ?? "");
 
     if (flags.plan) {
@@ -296,8 +301,8 @@ export const sessionCloseTab = defineCommand({
   async run(input): Promise<CommandResult> {
     const { flags, style } = input;
     const { id, space, name } = flags;
-    const request = { id, space, name, if_open: flags["if-open"] };
     const mux = chooseMux(input, openGlobalConfig(input));
+    const request = { id, space, name, if_open: flags["if-open"], managed: managedBy(input, mux) };
     const label = style.accent(name ?? id ?? "");
 
     if (flags.plan) {
@@ -354,12 +359,6 @@ async function repoAround(workspace: OpenedWorkspace, cwd: string): Promise<Reso
 function required(name: string, value: string | undefined): string {
   if (value !== undefined) return value;
   throw new BenchError("USAGE_ERROR", `'bench session open-tab' needs '--${name}'.`, { hint: "Run 'bench session open-tab --help' to see its flags." });
-}
-
-/** A multiplexer could read a name that starts with a dash as a flag. */
-function checkName(name: string): string {
-  if (!name.startsWith("-")) return name;
-  throw new BenchError("USAGE_ERROR", `'${name}' can't be a name, because it starts with a dash.`);
 }
 
 function absolutePath({ env, cwd }: Pick<CommandInput, "env" | "cwd">, path: string): string {

@@ -21,12 +21,22 @@ export function createHerdrConnector({ env, cwd }: MuxContext, timeoutMs = TIMEO
     return parseAnswer(await run(["do", name, ...flags]), `run '${name}'`);
   };
 
+  const listSpaces = async (): Promise<MuxSpace[]> => {
+    const answer = parseAnswer(await run(["ls"]), "list its spaces");
+    if (!Array.isArray(answer.spaces)) throw unreadable("list its spaces");
+    return answer.spaces.map(parseSpace);
+  };
+
   return {
     name: "herdr",
-    async listSpaces() {
-      const answer = parseAnswer(await run(["ls"]), "list its spaces");
-      if (!Array.isArray(answer.spaces)) throw unreadable("list its spaces");
-      return answer.spaces.map(parseSpace);
+    listSpaces,
+    async findCurrentSpace({ HC_TERMINAL_ID: terminalId }) {
+      if (!terminalId) return null;
+      for (const { id: spaceId, tabs } of await listSpaces()) {
+        const tab = tabs.find(({ terminals }) => terminals?.includes(terminalId));
+        if (tab !== undefined) return { spaceId, tabId: tab.id, terminalId };
+      }
+      return null;
     },
     async createSpace({ name, cwd, tab }) {
       const answer = await doCommand("space.new", { name, folder: cwd, tab: tab.name, argv: tab.argv ?? undefined, focus: false });
@@ -159,9 +169,18 @@ function parseSpace(value: unknown): MuxSpace {
     ...(typeof active === "boolean" && { active }),
     tabs: tabs.map((tab: unknown) => {
       if (!isObject(tab) || typeof tab.id !== "string") throw unreadable("list its spaces");
-      return { id: tab.id, name: typeof tab.name === "string" ? tab.name : null };
+      return {
+        id: tab.id,
+        name: typeof tab.name === "string" ? tab.name : null,
+        ...(Array.isArray(tab.terminals) && { terminals: tab.terminals.flatMap(parseTerminal) }),
+      };
     }),
   };
+}
+
+/** A pane can be without a terminal for a moment, so that isn't an error. */
+function parseTerminal(value: unknown): string[] {
+  return isObject(value) && typeof value.terminal === "string" ? [value.terminal] : [];
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

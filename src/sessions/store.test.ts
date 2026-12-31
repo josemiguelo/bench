@@ -1,0 +1,161 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { lockPath, sessionLockPath, withRepoLock, withSessionLock } from "../core/lock.ts";
+import { makeScratch, writeFiles } from "../testing/git-fixture.ts";
+import { listSessions, parseSessionId, readSession, requireSessions, sessionId, sessionPath, writeSession } from "./store.ts";
+import { type SessionRecord, toPublicSession } from "./types.ts";
+
+const scratch = makeScratch("bench-store-");
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+let count = 0;
+const newState = () => join(scratch, `state-${++count}`);
+
+function record(home: string, topic: string): SessionRecord {
+  return {
+    version: 1,
+    id: `${home}/${topic}`,
+    home,
+    topic,
+    home_repo: { path: "/repo", default_branch: "main", reading_cwd: "/repo/main", base_oid: "abc" },
+    space: null,
+    created_at: "2026-01-01T00:00:00.000Z",
+    updated_at: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+describe("ids", () => {
+  test("are exactly two safe names", () => {
+    expect(parseSessionId("hq/fix.1")).toEqual({ id: "hq/fix.1", home: "hq", topic: "fix.1" });
+    for (const text of ["", "hq", "hq/", "/fix", "hq/a/b", "hq/..", "../hq", "hq/a b", "hq/-x"]) expect(parseSessionId(text)).toBeUndefined();
+    expect(() => sessionId("hq", "a/b")).toThrow("isn't a valid name");
+  });
+
+  test("never share a file or lock, not even on a disk that ignores case", () => {
+    const pairs = [["a__b", "c"], ["a", "b__c"], ["hq", "Foo"], ["hq", "foo"], ["HQ", "foo"], ["a.b", "c"], ["a", "b.c"]] as const;
+    for (const paths of [
+      pairs.map(([home, topic]) => sessionPath("/state", { home, topic })),
+      pairs.map(([home, topic]) => sessionLockPath("/state", { home, topic })),
+    ]) {
+      expect(new Set(paths.map((path) => path.toLowerCase())).size).toBe(pairs.length);
+    }
+    expect(sessionPath("/state", { home: "hq", topic: "foo" })).toMatch(/^\/state\/sessions\/hq\/foo\.[0-9a-f]{8}\.json$/);
+    expect(sessionLockPath("/state", { home: "hq", topic: "foo" })).not.toBe(lockPath("/state", "hq\0foo"));
+  });
+
+  test("the file name and the lock come from the same hash", () => {
+    const hash = new Bun.CryptoHasher("sha256").update("hq\0foo").digest("hex");
+    expect(sessionPath("/state", { home: "hq", topic: "foo" })).toContain(`foo.${hash.slice(0, 8)}.json`);
+    expect(sessionLockPath("/state", { home: "hq", topic: "foo" })).toContain(hash.slice(0, 32));
+  });
+});
+
+describe("files", () => {
+  test("are private, complete, and replaced in one step", () => {
+    const state = newState();
+    const first = record("hq", "foo");
+    writeSession(state, first);
+    const path = sessionPath(state, first);
+    const inode = statSync(path).ino;
+    chmodSync(path, 0o644);
+    chmodSync(dirname(path), 0o755);
+    const space = { mux: "mock", space_id: "s", space_name: "hq/foo" };
+    writeSession(state, { ...first, space });
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    for (const dir of [dirname(path), join(state, "sessions")]) expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(statSync(path).ino).not.toBe(inode);
+    expect(readdirSync(dirname(path))).toEqual([basename(path)]);
+    expect(readSession(state, sessionId("hq", "foo"))).toEqual({ ...first, space });
+  });
+
+  test("a failed write leaves nothing behind", () => {
+    const state = newState();
+    const target = record("hq", "foo");
+    writeFiles(sessionPath(state, target), { "in-the-way": "" });
+    expect(() => writeSession(state, target)).toThrow(expect.objectContaining({ code: "STATE_ERROR" }));
+    expect(readdirSync(join(state, "sessions", "hq"))).toEqual([basename(sessionPath(state, target))]);
+  });
+
+  test("reading creates nothing", () => {
+    const state = newState();
+    expect(readSession(state, sessionId("hq", "foo"))).toBeUndefined();
+    expect(listSessions(state)).toEqual({ sessions: [], unreadable: [] });
+    expect(existsSync(state)).toBe(false);
+  });
+
+  test("are listed by id, across homes", () => {
+    const state = newState();
+    for (const [home, topic] of [["b", "x"], ["a__b", "c"], ["a", "b__c"], ["a", "a"]] as const) writeSession(state, record(home, topic));
+    writeFiles(state, { "sessions/.DS_Store": "", "sessions/a/.DS_Store": "" });
+    const { sessions, unreadable } = listSessions(state);
+    expect(unreadable).toEqual([]);
+    expect(sessions.map(({ id }) => id)).toEqual(["a/a", "a/b__c", "a__b/c", "b/x"]);
+  });
+
+  test("the version stays in the file", () => {
+    const { version, ...rest } = record("hq", "foo");
+    expect(version).toBe(1);
+    expect(toPublicSession({ version, ...rest })).toEqual(rest);
+    expect(toPublicSession({ version, ...rest })).not.toHaveProperty("version");
+  });
+
+  const good = record("hq", "foo");
+  const space = { mux: "mock", space_id: "s", space_name: "n" };
+  test.each([
+    ["not JSON", "{", "isn't valid JSON"],
+    ["empty", "", "isn't valid JSON"],
+    ["a list", "[]", "isn't a JSON object"],
+    ["another version", JSON.stringify({ ...good, version: 2 }), "version is 2"],
+    ["a version as text", JSON.stringify({ ...good, version: "1" }), 'version is "1"'],
+    ["no version", "{}", "version is missing"],
+    ["a missing field", JSON.stringify({ ...good, created_at: undefined }), "'created_at'"],
+    ["a time that isn't one", JSON.stringify({ ...good, updated_at: "soon" }), "'updated_at'"],
+    ["a relative path", JSON.stringify({ ...good, home_repo: { ...good.home_repo, reading_cwd: "x" } }), "'home_repo.reading_cwd'"],
+    ["no space", JSON.stringify({ ...good, space: undefined }), "'space'"],
+    ["half a space", JSON.stringify({ ...good, space: { mux: "mock" } }), "'space.space_id'"],
+    ["an unknown field", JSON.stringify({ ...good, members: [] }), "'members' isn't a field"],
+    ["an unknown field in the repo", JSON.stringify({ ...good, home_repo: { ...good.home_repo, x: 1 } }), "'home_repo.x' isn't a field"],
+    ["an unknown field in the space", JSON.stringify({ ...good, space: { ...space, agent_tab_id: "t" } }), "'space.agent_tab_id' isn't a field"],
+    ["a field named like a method", JSON.stringify({ ...good, toString: 1 }), "'toString' isn't a field"],
+    ["an id that doesn't match", JSON.stringify({ ...good, topic: "bar" }), "'id' doesn't match"],
+    ["another session", JSON.stringify({ ...good, id: "hq/bar", topic: "bar" }), "describes the session 'hq/bar'"],
+  ])("%s is a STATE_ERROR, and stays as it is", (_, text, message) => {
+    const state = newState();
+    const path = sessionPath(state, good);
+    writeFiles(dirname(path), { [basename(path)]: text });
+    writeSession(state, record("hq", "ok"));
+    const failure = expect.objectContaining({ code: "STATE_ERROR", exitCode: 1, message: expect.stringContaining(message) });
+    expect(() => readSession(state, sessionId("hq", "foo"))).toThrow(failure);
+    expect(() => requireSessions(state)).toThrow(failure);
+    const { sessions, unreadable } = listSessions(state);
+    expect(sessions.map(({ id }) => id)).toEqual(["hq/ok"]);
+    expect(unreadable).toEqual([{ path, error: failure }]);
+    expect(readFileSync(path, "utf8")).toBe(text);
+  });
+
+  test("a copy under another name is an error, not a second session", () => {
+    const state = newState();
+    writeSession(state, good);
+    renameSync(sessionPath(state, good), join(state, "sessions", "hq", "copy.json"));
+    expect(() => requireSessions(state)).toThrow(expect.objectContaining({ code: "STATE_ERROR" }));
+  });
+
+  test("something else in place of the directory is an error, not an empty list", () => {
+    const state = writeFiles(newState(), { sessions: "" });
+    expect(() => requireSessions(state)).toThrow(expect.objectContaining({ code: "STATE_ERROR" }));
+  });
+});
+
+test("locks one session at a time, next to the repo locks", async () => {
+  const state = newState();
+  const foo = { home: "hq", topic: "foo" };
+  await withSessionLock(state, foo, async () => {
+    const path = sessionLockPath(state, foo);
+    expect(dirname(path)).toBe(join(state, "locks"));
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    await expect(withSessionLock(state, foo, async () => {})).rejects.toMatchObject({ code: "LOCKED", message: expect.stringContaining("this session") });
+    expect(await withSessionLock(state, { home: "hq", topic: "Foo" }, async () => 1)).toBe(1);
+    expect(await withRepoLock(state, "hq/foo", async () => 2)).toBe(2);
+  });
+  expect(readdirSync(join(state, "locks"))).toEqual([]);
+});

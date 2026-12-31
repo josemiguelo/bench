@@ -33,6 +33,11 @@ export function openRepo(git: Git, path: string): Promise<RepoLocation> {
   return locate(git, path, { GIT_CEILING_DIRECTORIES: dirname(path) });
 }
 
+/** The same repo, seen from its root instead of from one of its worktrees. */
+export function atRoot(location: RepoLocation): RepoLocation {
+  return { ...location, worktree: location.bare ? null : location.root };
+}
+
 /** Whether a canonical path is this repo's root or git directory. */
 export function isRepoPath(location: RepoLocation, path: string): boolean {
   return path === location.root || path === location.common_dir;

@@ -7,9 +7,19 @@ export interface MuxTab {
   id: string;
   /** Null for a tab without a name of its own. */
   name: string | null;
+  /** What the multiplexer calls the terminals in it. Absent when it doesn't say. */
+  terminals?: string[];
+}
+
+/** Where a terminal is. */
+export interface MuxLocation {
+  spaceId: string;
+  tabId?: string;
+  terminalId?: string;
 }
 
 export interface MuxSpace {
+  /** Belongs to this space until it closes, also when it is renamed. Saved sessions find their space by it. */
   id: string;
   name: string | null;
   /** The directory it was opened on. Leave it out when unknown: bench then never reuses or closes the space by cwd. */
@@ -54,6 +64,11 @@ export interface MuxConnector {
   readonly name: string;
   /** Only reads. `--plan` calls nothing else. */
   listSpaces(): Promise<MuxSpace[]>;
+  /**
+   * Finds the space of the terminal bench runs in, from the variables the multiplexer sets there.
+   * Null when bench runs somewhere else. Only reads.
+   */
+  findCurrentSpace?(env: Env): Promise<MuxLocation | null>;
   createSpace(input: CreateSpaceInput): Promise<{ id: string; tab: CreatedTab }>;
   createTab(input: CreateTabInput): Promise<CreatedTab>;
   selectSpace(space: string): Promise<void>;

@@ -1,0 +1,345 @@
+import { attempt, BenchError } from "../../core/errors.ts";
+import { resolveStateDir } from "../../core/lock.ts";
+import { isSafeId, SAFE_ID_RULE } from "../../core/names.ts";
+import { createGit } from "../../git/exec.ts";
+import type { ManagedSpaces } from "../../mux/spaces.ts";
+import type { MuxConnector, MuxSpace } from "../../mux/types.ts";
+import {
+  closeSession,
+  managedSpaces,
+  type OpenedSession,
+  openSession,
+  planCloseSession,
+  planSession,
+  planSessionSpace,
+  readLiveSpaces,
+  readReadingState,
+  type ReadingState,
+  type SessionPlan,
+  type SessionRequest,
+  type SpaceStatus,
+  spaceStatus,
+} from "../../sessions/lifecycle.ts";
+import { readSessionId, requireSession, resolveSession, type ResolvedSession } from "../../sessions/resolve.ts";
+import { listSessions, requireSessions, sessionPath } from "../../sessions/store.ts";
+import { type PublicSession, type SessionRecord, toPublicSession } from "../../sessions/types.ts";
+import type { FlagValues } from "../args.ts";
+import { type CommandInput, type CommandResult, defineCommand } from "../command.ts";
+import { type Field, formatBlock, formatNotes, formatOutcome, formatTable } from "../format.ts";
+import type { DocumentedFlags } from "../help.ts";
+import type { Style } from "../style.ts";
+import { chooseMux, describeLayout, describeSpacePlan, type LAYOUT_FLAGS, MUX_FLAGS, spacePlanFields } from "./session-shared.ts";
+import { CONFIG_FLAGS, homeWarnings, openGlobalConfig, openWorkspace, type REPO_FLAGS } from "./shared.ts";
+import { withoutRepeats } from "./wt.ts";
+import { describeBlockers, planFields } from "./wt-shared.ts";
+
+// The sessions of a home. bench keeps a record of these, unlike of other spaces.
+
+export const HOME_FLAGS = {
+  home: { type: "value", valueName: "home", summary: "Open a session of this home. The argument is then its topic" },
+  "no-mux-space": { type: "boolean", summary: "With --home: save the session without opening a space" },
+} as const satisfies DocumentedFlags;
+
+type Surroundings = Pick<CommandInput, "env" | "cwd" | "style">;
+
+type OpenHomeInput = Surroundings & {
+  args: { name?: string };
+  flags: FlagValues<typeof HOME_FLAGS & typeof LAYOUT_FLAGS & typeof REPO_FLAGS & typeof MUX_FLAGS & typeof CONFIG_FLAGS> & {
+    cwd?: string;
+    name?: string;
+    plan: boolean;
+  };
+};
+
+/** `bench session open <topic> --home <home>`. */
+export async function openHome(input: OpenHomeInput, home: string): Promise<CommandResult> {
+  const { flags, args, env, cwd, style } = input;
+  for (const name of ["cwd", "repo"] as const) {
+    if (flags[name] !== undefined) throw exclusive("--home", `'--${name}'`);
+  }
+  if (flags["no-mux-space"]) {
+    for (const name of ["mux", "name"] as const) {
+      if (flags[name] !== undefined) throw exclusive("--no-mux-space", `'--${name}'`);
+    }
+    if (flags["dont-focus"]) throw exclusive("--no-mux-space", "'--dont-focus'");
+  }
+  if (args.name === undefined) {
+    throw new BenchError("USAGE_ERROR", "'--home' needs a topic.", { hint: `Run 'bench session open <topic> --home ${home}'.` });
+  }
+
+  const workspace = await openWorkspace(input);
+  const stateDir = resolveStateDir(env, cwd);
+  const context = { workspace, homes: workspace.homes, stateDir };
+  const request: SessionRequest = { home, topic: args.name, name: flags.name, layout: flags.layout, agent: flags.agent };
+  const mux = flags["no-mux-space"] ? null : chooseMux(input, workspace.config);
+  const select = !flags["dont-focus"];
+  // Problems of this home are errors, so only the other homes are left to warn about.
+  const others = homeWarnings(workspace.homes.filter(({ id }) => id !== home));
+
+  if (flags.plan) {
+    const plan = await planSession(context, request, mux !== null);
+    const { warnings = [], ...result } = await describePlan(style, stateDir, mux, plan, select);
+    return { ...result, warnings: withoutRepeats([...others, ...plan.warnings, ...warnings]) };
+  }
+  const opened = await openSession(context, request, mux, select);
+  const { action, record, space, layout, warnings, error } = opened;
+  return {
+    data: {
+      kind: "home",
+      action,
+      session: toPublicSession(record),
+      state_path: sessionPath(stateDir, record),
+      space: space && { mux: mux!.name, ...space, layout: layout && describeLayout(layout) },
+    },
+    human: describeOpened(style, stateDir, opened),
+    warnings: withoutRepeats([...others, ...warnings]),
+    error,
+  };
+}
+
+async function describePlan(style: Style, stateDir: string, mux: MuxConnector | null, plan: SessionPlan, select: boolean): Promise<CommandResult> {
+  const { session, existing, home_repo, layout } = plan;
+  const check = await planSessionSpace(mux, plan, select);
+  const blockers = [...plan.blockers, ...check.blockers];
+  const name = check.space?.name ?? plan.name;
+  const space = mux && describeSpacePlan(mux, { name, cwd: home_repo.reading_cwd, select, layout }, check.error ?? check.space);
+  const action = existing === undefined ? "create" : "reuse";
+  const state_path = sessionPath(stateDir, session);
+  return {
+    data: { kind: "home", plan: true, action, session: { ...session, home_repo }, state_path, space: space?.data ?? null, ...describeBlockers(blockers) },
+    human: formatBlock(style, `${style.section("Plan:")} open session '${style.accent(session.id)}'`, [
+      ["session", action === "create" ? "new" : "already saved"],
+      ["reads", home_repo.reading_cwd ?? style.warn("unknown")],
+      ["state file", state_path],
+      ...(space === null ? ([["space", style.dim("none, --no-mux-space")]] satisfies Field[]) : spacePlanFields(style, space)),
+      ...planFields(style, [], blockers),
+    ]),
+    warnings: check.warnings,
+  };
+}
+
+function describeOpened(style: Style, stateDir: string, { action, record, space, error }: OpenedSession): string {
+  const label = `session '${style.accent(record.id)}'`;
+  const title =
+    space === null
+      ? `${action === "created" ? "Saved" : "Found"} ${label}`
+      : space.action === "created"
+        ? `Opened ${label}`
+        : `Found ${label} already open`;
+  return formatBlock(style, formatOutcome(style, error === undefined, title), [
+    ["reads", record.home_repo.reading_cwd],
+    ["state file", sessionPath(stateDir, record)],
+    ...(space === null
+      ? ([["space", style.dim("none")]] satisfies Field[])
+      : ([
+          ["mux", record.space!.mux],
+          ["space", `${style.accent(space.name)} ${style.dim(`(${space.id})`)}`],
+          ["tabs", space.tabs.map((tab) => tab.name ?? style.dim(tab.id)).join(", ")],
+          ["shown", space.selected ? "yes" : style.dim("no")],
+        ] satisfies Field[])),
+  ]);
+}
+
+type CloseManagedInput = Surroundings & {
+  args: { name?: string };
+  flags: FlagValues<typeof REPO_FLAGS & typeof MUX_FLAGS & typeof CONFIG_FLAGS> & {
+    id?: string;
+    name?: string;
+    "expect-cwd"?: string;
+    "if-open": boolean;
+    plan: boolean;
+  };
+};
+
+/** `bench session close --in <home>/<topic>`. */
+export async function closeManaged(input: CloseManagedInput, ref: string): Promise<CommandResult> {
+  const { flags, args, env, cwd, style } = input;
+  if (args.name !== undefined) throw exclusive("--in", `the worktree '${args.name}'`);
+  for (const name of ["repo", "id", "name", "expect-cwd"] as const) {
+    if (flags[name] !== undefined) throw exclusive("--in", `'--${name}'`);
+  }
+  const session = readSessionId(ref);
+  const stateDir = resolveStateDir(env, cwd);
+  const mux = chooseMux(input, openGlobalConfig(input));
+  const options = { if_open: flags["if-open"] };
+
+  if (flags.plan) {
+    const record = requireSession(stateDir, session);
+    return describeClosePlan(style, mux, record, await attempt(() => planCloseSession(mux, record, options)));
+  }
+  const { record, ...result } = await closeSession(stateDir, mux, session, options);
+  const label = style.accent(session.id);
+  const outcome = result.closed ? `Closed the space of session '${label}' in ${mux.name}` : `Session '${label}' had no open space in ${mux.name}`;
+  return {
+    data: { mux: mux.name, ...result, session: toPublicSession(record) },
+    human: formatOutcome(style, true, `${outcome}. The session is still saved`),
+  };
+}
+
+function describeClosePlan(style: Style, mux: MuxConnector, record: SessionRecord, found: MuxSpace | BenchError | undefined): CommandResult {
+  const blockers = found instanceof BenchError ? [found] : [];
+  const space = found instanceof BenchError ? undefined : found;
+  const action = blockers.length > 0 ? "unknown" : space === undefined ? "not_open" : "close";
+  return {
+    data: {
+      plan: true,
+      mux: mux.name,
+      action,
+      session: toPublicSession(record),
+      space: space === undefined ? null : { id: space.id, name: space.name, cwd: space.cwd ?? null },
+      ...describeBlockers(blockers),
+    },
+    human: formatBlock(style, `${style.section("Plan:")} close the space of session '${style.accent(record.id)}'`, [
+      ["mux", mux.name],
+      ...(space === undefined
+        ? []
+        : ([["id", style.dim(space.id)], ["tabs", space.tabs.map((tab) => tab.name ?? tab.id).join(", ")]] satisfies Field[])),
+      ["space", { close: style.warn("close, and end its terminals"), not_open: style.dim("not open"), unknown: style.warn("can't close it") }[action]],
+      ["session", "keep"],
+      ...planFields(style, [], blockers),
+    ]),
+  };
+}
+
+/** The spaces only `--in` may close. Reads the sessions when asked, and throws STATE_ERROR when it can't read one. */
+export function managedBy({ env, cwd }: Pick<CommandInput, "env" | "cwd">, mux: MuxConnector): ManagedSpaces {
+  return () => managedSpaces(requireSessions(resolveStateDir(env, cwd)), mux.name);
+}
+
+const LIVE_FLAG = { type: "boolean", summary: "Also ask the terminal multiplexer what is open" } as const;
+
+export const sessionList = defineCommand({
+  flags: {
+    home: { type: "value", valueName: "home", summary: "Only list the sessions of this home" },
+    live: LIVE_FLAG,
+    ...MUX_FLAGS,
+    ...CONFIG_FLAGS,
+  },
+  args: [],
+  async run(input): Promise<CommandResult> {
+    const { flags, env, cwd, style } = input;
+    if (flags.mux !== undefined && !flags.live) throw new BenchError("USAGE_ERROR", "'--mux' only works together with '--live'.");
+    if (flags.home !== undefined && !isSafeId(flags.home)) throw new BenchError("USAGE_ERROR", `'${flags.home}' ${SAFE_ID_RULE}.`);
+    const stateDir = resolveStateDir(env, cwd);
+    const mux = flags.live ? chooseMux(input, openGlobalConfig(input)) : undefined;
+    const { sessions: all, unreadable } = listSessions(stateDir);
+    const live = mux && (await readLiveSpaces(mux));
+
+    const sessions = all
+      .filter(({ home }) => flags.home === undefined || home === flags.home)
+      .map((record) => ({ ...toPublicSession(record), state_path: sessionPath(stateDir, record), ...(live && spaceStatus(record, live)) }));
+    // A space could belong to a session bench can't read, so then it can't tell which ones are untracked.
+    const untracked = live === undefined || "error" in live || unreadable.length > 0 ? null : untrackedSpaces(all, live);
+    return {
+      data: {
+        sessions,
+        unreadable: unreadable.map(({ path, error: { code, message } }) => ({ path, error: { code, message } })),
+        ...(live && {
+          mux: live.mux,
+          untracked_spaces: untracked?.map(({ id, name, cwd: at, machine }) => ({ id, name, cwd: at ?? null, ...(machine !== undefined && { machine }) })) ?? null,
+        }),
+      },
+      human: [
+        sessions.length === 0 ? style.dim("No sessions.") : formatSessions(style, sessions),
+        ...(live === undefined ? [] : ["", style.section(`Other spaces in ${live.mux}:`), ...formatUntracked(style, untracked)]),
+      ].join("\n"),
+      warnings: live !== undefined && "error" in live ? [unknownSpaces(live.error)] : [],
+      error: unreadable[0]?.error,
+    };
+  },
+});
+
+/** Open spaces that no session recorded. */
+function untrackedSpaces(records: readonly SessionRecord[], { mux, spaces }: { mux: string; spaces: readonly MuxSpace[] }): MuxSpace[] {
+  const managed = managedSpaces(records, mux);
+  return spaces.filter(({ id }) => !managed.has(id));
+}
+
+function unknownSpaces({ message }: BenchError): string {
+  return `bench can't tell which spaces are open: ${message}`;
+}
+
+function formatSessions(style: Style, sessions: readonly (PublicSession & Partial<SpaceStatus>)[]): string {
+  return formatTable([
+    ["SESSION", "UPDATED", "SPACE"].map((title) => style.section(title)),
+    ...sessions.map((session) => [style.accent(session.id), style.dim(session.updated_at), formatSpace(style, session.space, session)]),
+  ]);
+}
+
+function formatUntracked(style: Style, spaces: readonly MuxSpace[] | null): string[] {
+  if (spaces === null) return [`  ${style.warn("unknown")}`];
+  if (spaces.length === 0) return [`  ${style.dim("none")}`];
+  return [formatTable(spaces.map(({ id, name, cwd }) => [name ?? style.dim("no name"), style.dim(id), cwd ?? style.dim("no cwd")]), "  ")];
+}
+
+/** The recorded space, with its status when bench asked for it. */
+function formatSpace(style: Style, space: SessionRecord["space"], status: Partial<SpaceStatus> = {}): string {
+  if (space === null) return style.dim("none");
+  const notes = [style.dim(space.mux)];
+  if (status.space_status === "open") notes.push(style.ok("open"));
+  if (status.space_status === "closed") notes.push(style.dim("closed"));
+  if (status.space_status === "unknown") notes.push(style.warn(`unknown: ${status.space_status_reason}`));
+  return `${space.space_name} ${formatNotes(style, notes)}`;
+}
+
+export const sessionInspect = defineCommand({
+  flags: { live: LIVE_FLAG, ...MUX_FLAGS, ...CONFIG_FLAGS },
+  args: [{ name: "home/topic", required: false }],
+  async run(input): Promise<CommandResult> {
+    const { flags, args, env, cwd, style } = input;
+    const stateDir = resolveStateDir(env, cwd);
+    const mux = flags.live ? chooseMux(input, openGlobalConfig(input)) : undefined;
+    const resolved = await resolveSession({ stateDir, env, explicit: args["home/topic"], connect: () => mux ?? configuredMux(input) });
+    const { record, source } = resolved;
+    const reading = await readReadingState(createGit(env), record);
+    const live = mux && (await readLiveSpaces(mux));
+    const status = live && spaceStatus(record, live);
+    const state_path = sessionPath(stateDir, record);
+    return {
+      data: { session: toPublicSession(record), source, state_path, reading, ...(live && { mux: live.mux, ...status }) },
+      human: formatSession(style, resolved, reading, state_path, status),
+      warnings: live !== undefined && "error" in live ? [unknownSpaces(live.error)] : [],
+    };
+  },
+});
+
+/** The multiplexer to look up the calling terminal in. Undefined when none is configured, since nobody asked for one. */
+function configuredMux(input: Parameters<typeof chooseMux>[0] & Parameters<typeof openGlobalConfig>[0]): MuxConnector | undefined {
+  try {
+    return chooseMux(input, openGlobalConfig(input));
+  } catch (error) {
+    if (error instanceof BenchError && error.code === "MUX_NOT_CONFIGURED") return undefined;
+    throw error;
+  }
+}
+
+function formatSession(
+  style: Style,
+  { record, source }: ResolvedSession,
+  { branch, head_oid, moved, reason }: ReadingState,
+  state_path: string,
+  status: SpaceStatus | undefined,
+): string {
+  const { home_repo } = record;
+  const found = { argument: undefined, BENCH_SESSION_ID: "BENCH_SESSION_ID", terminal: "this terminal" }[source];
+  const at = branch === null ? "detached" : `on ${branch}`;
+  const now =
+    moved === null
+      ? style.warn(`unknown: ${reason}`)
+      : `${head_oid} ${formatNotes(style, [at, moved ? style.warn("moved since the session was created") : style.ok("same as base")])}`;
+  return formatBlock(style, `Session ${style.header(record.id)}${found === undefined ? "" : ` ${style.dim(`(from ${found})`)}`}`, [
+    ["home repo", home_repo.path],
+    ["reads", home_repo.reading_cwd],
+    ["base", home_repo.base_oid],
+    ["now", now],
+    ["space", formatSpace(style, record.space, status)],
+    ["state file", state_path],
+    ["created", record.created_at],
+    ["updated", record.updated_at],
+  ]);
+}
+
+/** `other` is a quoted flag, or something else in words. */
+function exclusive(flag: string, other: string): BenchError {
+  return new BenchError("USAGE_ERROR", `You can't use '${flag}' together with ${other}.`, { hint: "Keep one of them." });
+}

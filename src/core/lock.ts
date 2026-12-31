@@ -30,14 +30,42 @@ export function lockPath(stateDir: string, repo: string): string {
   return join(stateDir, "locks", `${hash}.lock`);
 }
 
+/** The two names that make up a session. */
+export interface SessionKey {
+  home: string;
+  topic: string;
+}
+
+/** Tells sessions apart where their names can't, such as on disks that ignore case. */
+export function hashSession({ home, topic }: SessionKey): string {
+  // No name contains a NUL, so two different pairs never give the same text.
+  return createHash("sha256").update(`${home}\0${topic}`).digest("hex");
+}
+
+/** The lock file for a session. */
+export function sessionLockPath(stateDir: string, session: SessionKey): string {
+  return join(stateDir, "locks", `session-${hashSession(session).slice(0, 32)}.lock`);
+}
+
 /**
  * Runs `work` while holding the lock for a repo. Throws LOCKED at once when another process has
  * it; it never waits, and never breaks a lock.
  */
-export async function withRepoLock<T>(stateDir: string, repo: string, work: () => Promise<T>): Promise<T> {
-  const path = lockPath(stateDir, repo);
-  const content = `${JSON.stringify({ pid: process.pid, started_at: new Date().toISOString(), repo })}\n`;
-  acquire(path, content);
+export function withRepoLock<T>(stateDir: string, repo: string, work: () => Promise<T>): Promise<T> {
+  return withLock(lockPath(stateDir, repo), "repo", repo, work);
+}
+
+/** Like withRepoLock, for one session. Other sessions of the same home stay free. */
+export function withSessionLock<T>(stateDir: string, session: SessionKey, work: () => Promise<T>): Promise<T> {
+  return withLock(sessionLockPath(stateDir, session), "session", `${session.home}/${session.topic}`, work);
+}
+
+/** What a lock protects, for messages. */
+type LockKind = "repo" | "session";
+
+async function withLock<T>(path: string, kind: LockKind, name: string, work: () => Promise<T>): Promise<T> {
+  const content = `${JSON.stringify({ pid: process.pid, started_at: new Date().toISOString(), [kind]: name })}\n`;
+  acquire(path, content, kind);
   const release = (): void => {
     // Leave the file alone if someone removed ours and took the lock.
     if (readLock(path) === content) unlinkSync(path);
@@ -51,7 +79,7 @@ export async function withRepoLock<T>(stateDir: string, repo: string, work: () =
   }
 }
 
-function acquire(path: string, content: string): void {
+function acquire(path: string, content: string, kind: LockKind): void {
   const dir = resolve(path, "..");
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -64,7 +92,7 @@ function acquire(path: string, content: string): void {
       closeSync(file);
     }
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EEXIST") throw lockedError(path);
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") throw lockedError(path, kind);
     throw new BenchError("CONFIG_ERROR", `bench can't create a lock in ${dir}: ${(error as Error).message}`, {
       hint: "Make that directory writable, or set BENCH_STATE_DIR to another one.",
       cause: error,
@@ -72,21 +100,21 @@ function acquire(path: string, content: string): void {
   }
 }
 
-function lockedError(path: string): BenchError {
+function lockedError(path: string, kind: LockKind): BenchError {
   const holder = parseHolder(readLock(path));
   if (holder === undefined) {
-    return new BenchError("LOCKED", "Another bench command is changing this repo.", {
+    return new BenchError("LOCKED", `Another bench command is changing this ${kind}.`, {
       hint: `Try again when it's done. If no bench command is running, delete ${path}.`,
     });
   }
   const { pid, started_at } = holder;
   if (isRunning(pid)) {
-    return new BenchError("LOCKED", `Another bench command is changing this repo (process ${pid}, since ${started_at}).`, {
+    return new BenchError("LOCKED", `Another bench command is changing this ${kind} (process ${pid}, since ${started_at}).`, {
       hint: "Try again when it's done.",
     });
   }
-  return new BenchError("LOCKED", `A bench command that is no longer running left this repo locked (process ${pid}, ${started_at}).`, {
-    hint: `Check the repo, then delete ${path}.`,
+  return new BenchError("LOCKED", `A bench command that is no longer running left this ${kind} locked (process ${pid}, ${started_at}).`, {
+    hint: `Check the ${kind}, then delete ${path}.`,
   });
 }
 

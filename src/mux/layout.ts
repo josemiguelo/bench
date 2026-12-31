@@ -59,6 +59,14 @@ export function resolveLayout({ config, repo, layout: requested, agent: requeste
   return { name, source, agent, tabs: layout.tabs.map(resolveTab) };
 }
 
+/** Why bench can't open the layout yet. Undefined when it can. */
+export function layoutBlocker({ tabs }: SpaceLayout): BenchError | undefined {
+  if (!tabs.some(({ role }) => role === "agent")) return undefined;
+  return new BenchError("NOT_IMPLEMENTED", "Launching tabs with role = 'agent' isn't implemented yet.", {
+    hint: "Use a literal command or plain shell tab until agent launching is implemented.",
+  });
+}
+
 function chooseLayout(
   { layouts, default_layout }: LayoutRequest["config"],
   repo: LayoutRequest["repo"],

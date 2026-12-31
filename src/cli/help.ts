@@ -56,8 +56,10 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     name: "session",
     summary: "Open and close work in your terminal multiplexer",
     commands: {
-      open: "Open a worktree or directory as a space",
-      close: "Close a space, and keep its worktree",
+      list: "List the saved sessions of your homes",
+      inspect: "Show one saved session",
+      open: "Open a worktree, a directory, or a session of a home",
+      close: "Close a space, and keep its worktree or session",
       "open-tab": "Open a tab in a space",
       "close-tab": "Close a tab",
     },

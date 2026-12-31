@@ -6,12 +6,14 @@ The Herdr window has to be open. A bench space is a Herdr space, and a bench tab
 
 | bench | Herdr |
 | --- | --- |
-| List spaces | `herdr-app ls` |
+| List spaces, and find the one bench runs in | `herdr-app ls` |
 | Create a space or tab | `herdr-app do space.new`, `tab.new`, with `--focus false` |
 | Show a space or tab | `herdr-app do space.select`, `tab.select` |
 | Close a space or tab | `herdr-app do space.close`, `tab.close`, already confirmed |
 
 Herdr calls the `cwd` of a space or tab its `folder`. The connector translates between the two, so bench only ever shows `cwd`.
+
+Herdr sets `HC_TERMINAL_ID` in its terminals. bench looks for that terminal in the list to tell which [session](../sessions.md#which-session) you are in. A terminal without a pane of its own, such as a background agent, isn't in the list.
 
 bench finds `herdr-app` on your `PATH`. To use another one, set `BENCH_HERDR_APP` to a name or a path. bench runs no other Herdr program.
 

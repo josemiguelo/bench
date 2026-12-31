@@ -57,6 +57,23 @@ describe("commands", () => {
     ]);
   });
 
+  test("finds the calling terminal's space by HC_TERMINAL_ID", async () => {
+    fake.spaces = [
+      { id: "a", name: "app", tabs: [{ id: "t", name: null }, { id: "u", name: null, terminals: [{ terminal: "t1" }, { terminal: null }, { terminal: "t2" }] }] },
+      { id: "b", name: "lib", tabs: [{ id: "v", name: null, terminals: [{ terminal: "t3" }] }] },
+    ];
+    expect((await herdr.listSpaces())[0]!.tabs).toEqual([{ id: "t", name: null }, { id: "u", name: null, terminals: ["t1", "t2"] }]);
+    const find = (HC_TERMINAL_ID?: string) => herdr.findCurrentSpace!({ HC_TERMINAL_ID });
+    expect(await find("t2")).toEqual({ spaceId: "a", tabId: "u", terminalId: "t2" });
+    expect(await find("t3")).toEqual({ spaceId: "b", tabId: "v", terminalId: "t3" });
+    expect(await find("t")).toBeNull();
+    fake.fail({ ls: DOWN });
+    // Outside Herdr there is nothing to ask.
+    expect(await find()).toBeNull();
+    expect(await find("")).toBeNull();
+    await expect(find("t2")).rejects.toMatchObject({ code: "MUX_ERROR" });
+  });
+
   test("takes a program with a slash as a path from the current directory", async () => {
     const path = `./${basename(dirname(fake.env.BENCH_HERDR_APP))}/herdr-app`;
     expect(await createHerdrConnector({ env: { ...GIT_ENV, BENCH_HERDR_APP: path }, cwd: scratch }).listSpaces()).toEqual([]);

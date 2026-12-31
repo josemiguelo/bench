@@ -33,17 +33,30 @@ export async function planSpace(mux: MuxConnector, { name, cwd }: Pick<SpaceRequ
 }
 
 export async function openSpace(mux: MuxConnector, request: SpaceRequest): Promise<OpenedSpace> {
-  const { name, cwd, tabs, select } = request;
+  const { name, cwd, select } = request;
   const existing = await planSpace(mux, request);
   if (existing !== undefined) {
     if (select) await mux.selectSpace(existing.id);
-    return { action: "reused", id: existing.id, name, cwd, selected: select, tabs: existing.tabs };
+    return { action: "reused", id: existing.id, name, cwd, selected: select, tabs: existing.tabs.map(({ id, name: tab }) => ({ id, name: tab })) };
   }
+  return createFullSpace(mux, request, { closeCommand: (id) => `bench session close --id ${id}` });
+}
 
+export interface CreateOptions {
+  /** What closes the space again, for the hint when only part of it opens. */
+  closeCommand: (id: string) => string;
+  /** Called as soon as the space exists, before the rest of its tabs. When it throws, bench stops there. */
+  onCreated?: (id: string) => void;
+}
+
+/** Creates a space with all its tabs. Check first that its name is free. */
+export async function createFullSpace(mux: MuxConnector, request: SpaceRequest, { closeCommand, onCreated }: CreateOptions): Promise<OpenedSpace> {
+  const { name, cwd, tabs, select } = request;
   const [first, ...rest] = tabs;
   if (first === undefined) throw new Error("a layout needs at least one tab");
   // Nothing takes the focus until every tab is there.
   const { id: space, tab } = await mux.createSpace({ name, cwd, tab: { name: first.name, argv: first.argv } });
+  onCreated?.(space);
   const opened: OpenedSpace = { action: "created", id: space, name, cwd, selected: false, tabs: [{ id: tab.id, name: first.name }] };
   try {
     for (const { name: tabName, argv } of rest) {
@@ -58,9 +71,70 @@ export async function openSpace(mux: MuxConnector, request: SpaceRequest): Promi
     return opened;
   } catch (error) {
     if (!(error instanceof BenchError)) throw error;
-    const hint = `The space is open, but not complete. To start over, run 'bench session close --id ${space}' first.`;
+    const hint = `The space is open, but not complete. To start over, run '${closeCommand(space)}' first.`;
     return { ...opened, error: new BenchError(error.code, error.message, { hint }) };
   }
+}
+
+/** The space a saved session opened, as recorded back then. */
+export interface OwnedSpace {
+  mux: string;
+  id: string;
+  name: string;
+  /** Canonical. */
+  cwd: string;
+}
+
+/**
+ * Finds the space a session owns, or checks that `name` is free for a new one. A space that only
+ * has the name was made by someone else, so it is never reused.
+ */
+export async function planOwnedSpace(mux: MuxConnector, owned: OwnedSpace | undefined, name: string): Promise<MuxSpace | undefined> {
+  if (owned !== undefined) checkMux(mux, owned);
+  const spaces = await mux.listSpaces();
+  const space = owned && spaces.find(({ id }) => id === owned.id);
+  if (owned !== undefined && space !== undefined) {
+    checkOwned(mux, space, owned);
+    return space;
+  }
+  const other = spaces.find((candidate) => candidate.name === name);
+  if (other === undefined) return undefined;
+  throw new BenchError("MUX_CONFLICT", `${mux.name} already has a space '${name}' (${other.id}), and this session didn't open it.`, {
+    hint: "Rename or close that space, or pass '--name' with another name.",
+  });
+}
+
+/** Finds the space a session owns. Undefined when it is closed. */
+export async function findOwnedSpace(mux: MuxConnector, owned: OwnedSpace): Promise<MuxSpace | undefined> {
+  checkMux(mux, owned);
+  const space = (await mux.listSpaces()).find(({ id }) => id === owned.id);
+  if (space !== undefined) checkOwned(mux, space, owned);
+  return space;
+}
+
+/** Throws MUX_CONFLICT unless this is still the space the session opened: the same name and directory, on this machine. */
+export function checkOwned(mux: Pick<MuxConnector, "name">, space: MuxSpace, { name, cwd }: OwnedSpace): void {
+  checkCwd(space, cwd);
+  if (space.name === name) return;
+  throw new BenchError("MUX_CONFLICT", `The space ${space.id} is now called '${space.name ?? ""}', not '${name}', so it may not be the session's anymore.`, {
+    hint: `In ${mux.name}, rename it back to '${name}', or close it.`,
+  });
+}
+
+function checkMux({ name }: MuxConnector, owned: OwnedSpace): void {
+  if (owned.mux === name) return;
+  throw new BenchError("MUX_CONFLICT", `The session's space '${owned.name}' is in ${owned.mux}, not ${name}.`, { hint: `Pass '--mux ${owned.mux}'.` });
+}
+
+/** The spaces of saved sessions: space id to session id. Throws when bench can't read them all, since it then can't tell. */
+export type ManagedSpaces = () => ReadonlyMap<string, string>;
+
+function checkNotManaged({ id, name }: MuxSpace, managed: ManagedSpaces | undefined, what: string): void {
+  const session = managed?.().get(id);
+  if (session === undefined) return;
+  throw new BenchError("MANAGED_SESSION", `${what} '${name ?? id}' belongs to the session '${session}'.`, {
+    hint: `Run 'bench session close --in ${session}'.`,
+  });
 }
 
 export interface TabRequest {
@@ -139,6 +213,8 @@ export interface CloseRequest {
   expectCwd?: string;
   /** Accept that there is no such space. Everything else still fails. */
   if_open: boolean;
+  /** Refuse these spaces. */
+  managed?: ManagedSpaces;
 }
 
 export type ClosedSpace =
@@ -146,7 +222,7 @@ export type ClosedSpace =
   | { closed: false; reason: "not_open" };
 
 /** Finds the space `closeSpace` would close. Undefined when it isn't open and `if_open` is set. */
-export async function planClose(mux: MuxConnector, { id, name, expectCwd, if_open }: CloseRequest): Promise<MuxSpace | undefined> {
+export async function planClose(mux: MuxConnector, { id, name, expectCwd, if_open, managed }: CloseRequest): Promise<MuxSpace | undefined> {
   if ((id === undefined) === (name === undefined)) {
     throw new BenchError("USAGE_ERROR", "bench needs either '--id' or '--name' to know which space to close.");
   }
@@ -156,6 +232,7 @@ export async function planClose(mux: MuxConnector, { id, name, expectCwd, if_ope
     if (if_open) return undefined;
     throw notFound(mux, id ?? name!);
   }
+  checkNotManaged(space, managed, "The space");
   if (expectCwd !== undefined) checkCwd(space, expectCwd);
   return space;
 }
@@ -175,6 +252,8 @@ export interface CloseTabRequest {
   name?: string;
   /** Accept that there is no such tab or space. Everything else still fails. */
   if_open: boolean;
+  /** Refuse the last tab of these spaces, since the space ends with it. */
+  managed?: ManagedSpaces;
 }
 
 export type ClosedTab =
@@ -184,7 +263,7 @@ export type ClosedTab =
 /** Finds the tab `closeTab` would close. Undefined when it isn't open and `if_open` is set. */
 export async function planCloseTab(
   mux: MuxConnector,
-  { id, space: ref, name, if_open }: CloseTabRequest,
+  { id, space: ref, name, if_open, managed }: CloseTabRequest,
 ): Promise<{ space: MuxSpace; tab: MuxTab } | undefined> {
   const byId = id !== undefined && ref === undefined && name === undefined;
   const byName = id === undefined && ref !== undefined && name !== undefined;
@@ -197,7 +276,10 @@ export async function planCloseTab(
   const matches = space?.tabs.filter((tab) => (byId ? tab.id === id : tab.name === name)) ?? [];
   if (matches.length > 1) throw duplicateTabs(space!, name!, matches, "Pass '--id' to say which one.");
   const [tab] = matches;
-  if (space !== undefined && tab !== undefined) return { space, tab };
+  if (space !== undefined && tab !== undefined) {
+    if (space.tabs.length <= 1) checkNotManaged(space, managed, "This is the last tab, and the space");
+    return { space, tab };
+  }
   if (if_open) return undefined;
   if (byId) throw new BenchError("MUX_NOT_FOUND", `${mux.name} has no tab '${id}'.`);
   if (space === undefined) throw notFound(mux, ref!);

@@ -61,6 +61,12 @@ describe("isolation", () => {
     expect(mentioning(/herdr/i)).toEqual(["mux/connectors/herdr.ts", "mux/registry.ts"]);
   });
 
+  test("only the commands import sessions", () => {
+    const outside = mentioning(/from "[^"]*sessions\//).filter((file) => !file.startsWith("sessions/"));
+    expect(outside).toEqual(["cli/commands/session-managed.ts"]);
+    expect(mentioning(/from "[^"]*cli\//).filter((file) => file.startsWith("sessions/"))).toEqual([]);
+  });
+
   test("only the registry imports connectors", () => {
     expect(mentioning(/from "[^"]*connectors\//)).toEqual(["mux/registry.ts"]);
   });

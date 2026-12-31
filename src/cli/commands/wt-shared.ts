@@ -3,7 +3,7 @@ import type { HookPhase } from "../../config/schema.ts";
 import { BenchError } from "../../core/errors.ts";
 import type { HookResult, PlannedHook } from "../../core/hooks.ts";
 import { resolveStateDir, withRepoLock } from "../../core/lock.ts";
-import type { RepoLocation } from "../../git/repo.ts";
+import { atRoot, type RepoLocation } from "../../git/repo.ts";
 import { findWorktree, type RegisteredWorktree } from "../../git/worktrees.ts";
 import { hookValues, planRepoHooks } from "../../repos/hooks.ts";
 import { type ResolvedRepo, resolveRepo } from "../../repos/resolve.ts";
@@ -47,11 +47,6 @@ export async function openTarget(input: TargetInput, { requireHomes = false } = 
   // none, could be removed from the inside without the guards that protect it from everywhere else.
   const repo = await resolveRepo(workspace, atRoot(location), homes);
   return { workspace, location, repo, warnings: [...homeWarnings(homes), ...repo.warnings] };
-}
-
-/** The same repo, seen from its root instead of from one of its worktrees. */
-export function atRoot(location: RepoLocation): RepoLocation {
-  return { ...location, worktree: location.bare ? null : location.root };
 }
 
 /** The named worktree, or the one bench runs in. */

@@ -9,7 +9,17 @@ bench session open --cwd ~/notes
 bench session close fix            # end its terminals, keep the worktree
 ```
 
-These commands keep no records. They look at what is open in your multiplexer each time. They never create, change, or remove a worktree or branch: that is what [`bench wt`](worktrees.md) does, and it never needs a multiplexer.
+These keep no records. They look at what is open in your multiplexer each time.
+
+A [home session](#home-sessions) is different: it is work on one topic in a [home](config.md#homes), and bench remembers it, also when its space is closed.
+
+```sh
+bench session open search --home hq
+bench session list
+bench session close --in hq/search # keep the session
+```
+
+No session command creates, changes, or removes a worktree or branch: that is what [`bench wt`](worktrees.md) does, and it never needs a multiplexer.
 
 ## Choose a multiplexer
 
@@ -27,7 +37,7 @@ There is no default, and bench never guesses which one you use. Without a choice
 
 ## Open a space
 
-There are two forms. Mixing them is a `USAGE_ERROR`.
+There are two forms, next to [home sessions](#home-sessions). Mixing them is a `USAGE_ERROR`.
 
 | | Worktree | Directory |
 | --- | --- | --- |
@@ -104,7 +114,7 @@ Closing a space ends its terminals and everything in them. It never removes the 
 | Other repo | `--repo <path\|name>` | Not allowed |
 | Directory check | Always: the space has to be on the worktree's directory | Only with `--expect-cwd`. The directory can be gone already |
 
-Mixing the two forms is a `USAGE_ERROR`.
+Mixing the two forms is a `USAGE_ERROR`. Both refuse the space of a home session with `MANAGED_SESSION`; [close that](#close-a-session) with `--in`. If bench can't read a session file, it can't tell whose space it is, and stops with `STATE_ERROR`.
 
 `--if-open` accepts that there is no such space. It never hides other problems: the multiplexer doesn't answer, two spaces have the name, or the directory is another one.
 
@@ -129,10 +139,97 @@ Closing a tab ends its terminals.
 - Pass either `--id` alone, or both `--space` and `--name`. `--space` takes an id or a name.
 - If more than one tab in the space has the name, bench refuses with `MUX_CONFLICT` and lists their ids.
 - `--if-open` accepts that there is no such tab or space. It never hides other problems.
+- The last tab of a home session's space is a `MANAGED_SESSION`, because the space ends with it. [Close the session's space](#close-a-session) instead. Other tabs in it are yours to close.
+
+## Home sessions
+
+A session has a home and a topic, written `<home>/<topic>`, such as `hq/search`. All sessions of a home read the same checkout: the one of its default branch. bench creates no branch and no worktree for them.
+
+```sh
+bench session open search --home hq --plan
+bench session open search --home hq
+bench session inspect hq/search
+```
+
+### Open a session
+
+`bench session open <topic> --home <home>` opens a space on the home's checkout, saves the session, and shows the space. The space gets the tabs of the [home's layout](#which-layout), like any other space.
+
+| Flag | Effect |
+| --- | --- |
+| `--name` | Name of the space. Default: `<home>/<topic>` |
+| `--layout`, `--agent` | As [above](#which-layout) |
+| `--dont-focus` | Opens the space without showing it |
+| `--no-mux-space` | Only saves the session. Needs no multiplexer |
+
+`--home` doesn't mix with `--cwd` or `--repo`, and `--no-mux-space` doesn't mix with `--mux`, `--dont-focus`, or `--name`.
+
+bench refuses unless all of this is true, also for a session that exists:
+
+- The home is in `[homes]`, its `.bench.toml` has a `[home]` table, and you [trust](config.md#trust) it.
+- The topic is a valid name, and not the default or a protected branch of the home.
+- One worktree has the default branch checked out.
+
+That checkout also has to be clean for a new session, and for a new space. Untracked files count as changes. If the space is open already, bench only warns, and shows it.
+
+bench never fetches or pulls. If the checkout is behind the default branch of the repo's [`remote`](config.md#repo-settings) as of your last fetch, you get a warning.
+
+**Opening it again** shows its space, or creates a new one if you closed it. The session keeps the commit it started from.
+
+**Whose space it is.** bench finds the space by the id it saved. It shows or closes it only if the name, directory, and machine are still the ones it opened, too. Otherwise, and when another space already has the name, it stops with `MUX_CONFLICT`.
+
+**When the multiplexer fails** before the space exists, bench saves no new session.
+
+### Which session
+
+`inspect` takes the first match:
+
+1. The session you name
+2. `BENCH_SESSION_ID`, if you set it. If it isn't `<home>/<topic>`, that is a `USAGE_ERROR`. If there is no such session, `SESSION_NOT_FOUND`
+3. The session whose space your terminal is in. This needs a [multiplexer](#choose-a-multiplexer) that can tell. More than one is `AMBIGUOUS_SESSION`
+
+Otherwise it is `SESSION_NOT_FOUND`. bench never guesses from the current directory or branch.
+
+### List and inspect
+
+`bench session list` reads only the saved sessions. It needs no multiplexer and no config. `--home` lists those of one home.
+
+`bench session inspect` shows one session. It compares the home's checkout with the commit the session started from, and says when it moved.
+
+Both take `--live`, to ask the multiplexer too:
+
+| Status | Meaning |
+| --- | --- |
+| `open` | The space is there, as bench opened it |
+| `closed` | The multiplexer doesn't have it, or the session has no space |
+| `unknown` | The multiplexer doesn't answer, is another one, or the space has another name, directory, or machine now. bench says why |
+
+`list --live` also lists the spaces that belong to no session. If it can't tell, they are unknown, not none.
+
+A session file bench can't read is reported and makes `list` exit 1. The other sessions are still listed.
+
+### Close a session
+
+`bench session close --in <home>/<topic>` closes the space and everything in it. The session stays, and so do all worktrees. `--in` doesn't mix with a worktree, `--repo`, `--id`, `--name`, or `--expect-cwd`.
+
+`--if-open` accepts that the space is closed already. It never hides other problems.
+
+It also works from inside the space. bench saves that the space is closed and gives up its lock before it closes it. If the multiplexer then reports an error, bench saves the space again.
+
+### Where sessions are saved
+
+In `$BENCH_STATE_DIR`, `$XDG_STATE_HOME/bench`, or `~/.local/state/bench`:
+
+| Path | Holds |
+| --- | --- |
+| `sessions/<home>/<topic>.<hash>.json` | The session. Only you can read it. The hash keeps apart names that differ only in case |
+| `locks/` | Locks, one per session. Other sessions stay free |
+
+bench replaces a session file in one step, and never changes one it can't read: that is a `STATE_ERROR`. So is a file with a field bench doesn't know.
 
 ## Plans
 
-Every command here takes `--plan`. It names the multiplexer, and only asks it for its list of spaces. When it isn't running, that is a blocker. `open` still shows you the space, layout, and tabs.
+Every command here that opens or closes something takes `--plan`. It names the multiplexer, and only asks it for its list of spaces. When it isn't running, that is a blocker. `open` still shows you the space, layout, and tabs.
 
 ## Connectors
 
@@ -153,7 +250,8 @@ The rules on this page are the same for every connector: when to reuse a space, 
 
 | Method | Does |
 | --- | --- |
-| `listSpaces` | Lists every space with its id, name, cwd, and tabs. It only reads |
+| `listSpaces` | Lists every space with its id, name, cwd, and tabs, and the terminals in each tab if it knows them. It only reads |
+| `findCurrentSpace` | Optional. Finds the space of the terminal bench runs in, from the variables the multiplexer sets. Null when it is somewhere else |
 | `createSpace` | Creates a space with one tab, and returns both ids |
 | `createTab` | Adds a tab to a space |
 | `selectSpace`, `selectTab` | Shows a space, or a tab in it |
@@ -162,6 +260,7 @@ The rules on this page are the same for every connector: when to reuse a space, 
 What bench relies on:
 
 - **Failures are errors.** Every method throws `MUX_ERROR`. When the multiplexer isn't running, `listSpaces` throws too. An empty list means that there are no spaces.
+- **A space keeps its id until it closes**, also when it is renamed or the multiplexer restarts. Home sessions find their space by it. An id that changes makes an open space look closed, and an id that is used again can point to someone else's space. bench checks the name and directory too, but only as a second guard.
 - **Creating never moves the focus.** bench shows the right tab once all of them are there.
 - **`argv` runs directly.** Never join it into a shell line. If the multiplexer only takes a shell line, quote each argument.
 - **`cwd` is where the space was opened**, not where its terminal is now. Leave it out when you can't tell. bench then refuses to reuse the space.

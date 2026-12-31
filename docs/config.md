@@ -244,6 +244,8 @@ A layout that a `.bench.toml` writes or names works the same way: if it runs com
 
 A `worktree_dir` in a `.bench.toml` can lead out of the repo only in a trusted repo. Otherwise `bench wt add` stops with `CONFIG_ERROR`.
 
+A [home](#homes) has to be trusted before bench opens [sessions](sessions.md#home-sessions) in it.
+
 `bench config show` and `--json` report `trusted`.
 
 ## Homes
